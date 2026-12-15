@@ -7,16 +7,19 @@ import katex from "katex";
  * - Converts $$...$$ display math and $...$ inline math cleanly via KaTeX
  * - Preserves existing pre-rendered math PNGs and SVG/PNG diagrams seamlessly
  */
+const ASSET_ORIGIN = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+
 export function resolveAssetUrl(pathStr) {
   if (!pathStr) return null;
-  if (pathStr.startsWith("http") || pathStr.startsWith("/assets/")) return pathStr;
-  if (pathStr.startsWith("assets/")) return `/${pathStr}`;
-  return `/assets/${pathStr.replace(/^\/+/, "")}`;
+  if (pathStr.startsWith("http")) return pathStr;
+  if (pathStr.startsWith("/assets/")) return `${ASSET_ORIGIN}${pathStr}`;
+  if (pathStr.startsWith("assets/")) return `${ASSET_ORIGIN}/${pathStr}`;
+  return `${ASSET_ORIGIN}/assets/${pathStr.replace(/^\/+/, "")}`;
 }
 
 export function renderRichHtmlWithKatex(rawHtml) {
   if (!rawHtml) return "";
-  let html = String(rawHtml).replace(/src=["']assets\//g, 'src="/assets/');
+  let html = String(rawHtml).replace(/src=["']assets\//g, `src="${ASSET_ORIGIN}/assets/`);
 
   // Replace display math $$...$$
   html = html.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => {

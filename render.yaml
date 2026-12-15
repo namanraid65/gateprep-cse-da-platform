@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: gateprep-platform
+    runtime: node
+    plan: free
+    buildCommand: cd gate_test_app/frontend && npm install && npm run build && cd ../backend && npm install
+    startCommand: cd gate_test_app/backend && npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MONGODB_URI
+        sync: false

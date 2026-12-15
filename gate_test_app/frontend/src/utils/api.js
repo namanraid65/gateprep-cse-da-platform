@@ -1,4 +1,5 @@
-const API_BASE = "/api";
+const BASE_HOST = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+const API_BASE = `${BASE_HOST}/api`;
 
 export function getStoredToken() {
   return localStorage.getItem("gateprep_token") || "";

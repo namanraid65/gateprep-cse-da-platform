@@ -1,4 +1,5 @@
 import express from "express";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import cors from "cors";
@@ -12,12 +13,14 @@ import analyticsRoutes from "./routes/analyticsRoutes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_DIR = path.resolve(__dirname, "../../assets");
+const FRONTEND_DIST = path.resolve(__dirname, "../../frontend/dist");
 
 export function createApp() {
   const app = express();
 
   app.use(
     helmet({
+      contentSecurityPolicy: false,
       crossOriginResourcePolicy: { policy: "cross-origin" },
     })
   );
@@ -43,6 +46,14 @@ export function createApp() {
   app.use("/api/questions", questionRoutes);
   app.use("/api/tests", testRoutes);
   app.use("/api/analytics", analyticsRoutes);
+
+  // Serve built React frontend in single-service production deployments
+  if (process.env.NODE_ENV === "production" && fs.existsSync(path.join(FRONTEND_DIST, "index.html"))) {
+    app.use(express.static(FRONTEND_DIST));
+    app.get(/^\/(?!api|assets).*/, (req, res) => {
+      res.sendFile(path.join(FRONTEND_DIST, "index.html"));
+    });
+  }
 
   // Global error handler
   app.use((err, req, res, next) => {
