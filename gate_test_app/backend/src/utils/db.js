@@ -14,8 +14,8 @@ export async function connectDB() {
 
   const envUri = (process.env.MONGODB_URI || "").trim();
   if (envUri) {
-    await mongoose.connect(envUri);
-    console.log(`[DB] Connected to external MongoDB: ${envUri.replace(/\/\/.*@/, "//***@")}`);
+    await mongoose.connect(envUri, { dbName: "gateprep" });
+    console.log(`[DB] Connected to external MongoDB (db=gateprep): ${envUri.replace(/\/\/.*@/, "//***@")}`);
     return mongoose.connection;
   }
 
