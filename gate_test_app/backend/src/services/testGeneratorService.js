@@ -57,6 +57,14 @@ const EM_TOPIC_QUOTAS = {
   ],
 };
 
+// Official 4-part General Aptitude distribution (5 x 1M + 5 x 2M = 10 Qs, 15 Marks)
+export const GA_SUBSECTION_QUOTAS = [
+  { name: "Verbal Aptitude (English & Reading Comprehension)", subtopics: ["Verbal Ability", "English Grammar", "Reading Comprehension"], m1: 2, m2: 1 },
+  { name: "Quantitative Aptitude & Numerical Ability", subtopics: ["Quantitative Aptitude", "Numerical Ability"], m1: 1, m2: 2 },
+  { name: "Analytical & Logical Reasoning", subtopics: ["Analytical Reasoning", "Logical Reasoning"], m1: 1, m2: 1 },
+  { name: "Spatial Aptitude", subtopics: ["Spatial Aptitude"], m1: 1, m2: 1 },
+];
+
 export function getMockBlueprint(stream = "CS") {
   const tech = stream === "DA" ? GATE_DA_BLUEPRINT : GATE_CS_BLUEPRINT;
   const rows = [
@@ -73,6 +81,13 @@ export function getMockBlueprint(stream = "CS") {
     totalMarks: 100,
     durationMinutes: 180,
     sections: rows,
+    gaBreakdown: GA_SUBSECTION_QUOTAS.map((g) => ({
+      name: g.name,
+      m1: g.m1,
+      m2: g.m2,
+      totalQs: g.m1 + g.m2,
+      marks: g.m1 + 2 * g.m2,
+    })),
     emTopicWeights: EM_TOPIC_QUOTAS[stream] || EM_TOPIC_QUOTAS.CS,
   };
 }
@@ -185,20 +200,60 @@ async function pickWeightedEngineeringMath(stream, needed1, needed2, baseFilter)
   return { picked1, picked2 };
 }
 
+async function pickWeightedGeneralAptitude(baseFilter) {
+  const allGa = await Question.find({
+    ...baseFilter,
+    subject: "General Aptitude",
+  }).lean();
+
+  const ga1 = allGa.filter((q) => q.marks === 1);
+  const ga2 = allGa.filter((q) => q.marks === 2);
+  const used = new Set();
+  const picked1 = [];
+  const picked2 = [];
+
+  for (const grp of GA_SUBSECTION_QUOTAS) {
+    const p1 = shuffle(ga1.filter((q) => grp.subtopics.includes(q.subtopic) && !used.has(q._id.toString())));
+    for (const q of p1.slice(0, grp.m1)) {
+      used.add(q._id.toString());
+      picked1.push(q);
+    }
+    const p2 = shuffle(ga2.filter((q) => grp.subtopics.includes(q.subtopic) && !used.has(q._id.toString())));
+    for (const q of p2.slice(0, grp.m2)) {
+      used.add(q._id.toString());
+      picked2.push(q);
+    }
+  }
+
+  for (const q of shuffle(ga1)) {
+    if (picked1.length >= 5) break;
+    if (!used.has(q._id.toString())) {
+      used.add(q._id.toString());
+      picked1.push(q);
+    }
+  }
+  for (const q of shuffle(ga2)) {
+    if (picked2.length >= 5) break;
+    if (!used.has(q._id.toString())) {
+      used.add(q._id.toString());
+      picked2.push(q);
+    }
+  }
+
+  // Official GATE order: Q1-Q5 (1-mark GA), Q6-Q10 (2-mark GA)
+  return [...picked1, ...picked2];
+}
+
 /**
  * Generate a weighted 65-question / 100-mark official GATE pattern mock test:
- * - General Aptitude: 5 x 1M + 5 x 2M = 10 Qs, 15 Marks
+ * - General Aptitude: 5 x 1M + 5 x 2M = 10 Qs, 15 Marks (Verbal, Quant, Reasoning, Spatial)
  * - Technical Section: 25 x 1M + 30 x 2M = 55 Qs, 85 Marks distributed strictly by GATE syllabus weightage
  */
 export async function generateFullMockQuestions({ stream = "CS", selectedSubjects = [] }) {
   const baseFilter = { isValidated: true, streams: stream };
 
-  // 1. General Aptitude (10 Qs: 5 x 1M + 5 x 2M = 15 Marks)
-  const [ga1, ga2] = await Promise.all([
-    Question.find({ ...baseFilter, subject: "General Aptitude", marks: 1 }).lean(),
-    Question.find({ ...baseFilter, subject: "General Aptitude", marks: 2 }).lean(),
-  ]);
-  const pickedGa = [...sampleWeighted(ga1, 5), ...sampleWeighted(ga2, 5)];
+  // 1. General Aptitude (10 Qs: 5 x 1M + 5 x 2M = 15 Marks across 4 sub-sections)
+  const pickedGa = await pickWeightedGeneralAptitude(baseFilter);
 
   // 2. Determine Technical Subject Quotas (exact 25 x 1M + 30 x 2M = 55 Qs, 85 Marks)
   const blueprint = stream === "DA" ? GATE_DA_BLUEPRINT : GATE_CS_BLUEPRINT;

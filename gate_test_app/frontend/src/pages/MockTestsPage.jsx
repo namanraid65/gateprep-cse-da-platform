@@ -181,6 +181,24 @@ export default function MockTestsPage() {
                 </tbody>
               </table>
             </div>
+
+            {blueprint.gaBreakdown?.length > 0 && (
+              <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800">
+                <div className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
+                  General Aptitude Section Split (10 Qs · 15 Marks)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  {blueprint.gaBreakdown.map((g) => (
+                    <div key={g.name} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px]">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">{g.name}</div>
+                      <div className="text-slate-500 mt-1">
+                        {g.m1}×1M + {g.m2}×2M = <strong className="text-blue-800 dark:text-blue-300">{g.marks} Marks</strong> ({g.totalQs} Qs)
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
