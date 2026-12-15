@@ -244,4 +244,48 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
     expect(valRes.status).toBe(200);
     expect(valRes.body.question.isValidated).toBe(true);
   });
+
+  it("tracks tab-switch violations on server and auto-submits on the 3rd violation", async () => {
+    const startRes = await request(app)
+      .post("/api/tests/start")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "CUSTOM", stream: "CS", questionCount: 4, durationMinutes: 30 });
+    expect(startRes.status).toBe(201);
+    const attemptId = startRes.body.attemptId;
+
+    const v1 = await request(app)
+      .post(`/api/tests/${attemptId}/violation`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ type: "TAB_SWITCH", detail: "Switched tab #1" });
+    expect(v1.status).toBe(200);
+    expect(v1.body.tabSwitchCount).toBe(1);
+    expect(v1.body.remainingWarnings).toBe(2);
+    expect(v1.body.autoSubmitted).toBe(false);
+
+    const v2 = await request(app)
+      .post(`/api/tests/${attemptId}/violation`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ type: "WINDOW_BLUR", detail: "Switched window #2" });
+    expect(v2.status).toBe(200);
+    expect(v2.body.tabSwitchCount).toBe(2);
+    expect(v2.body.remainingWarnings).toBe(1);
+    expect(v2.body.autoSubmitted).toBe(false);
+
+    const v3 = await request(app)
+      .post(`/api/tests/${attemptId}/violation`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ type: "FULLSCREEN_EXIT", detail: "Exited fullscreen #3" });
+    expect(v3.status).toBe(200);
+    expect(v3.body.tabSwitchCount).toBe(3);
+    expect(v3.body.autoSubmitted).toBe(true);
+    expect(v3.body.status).toBe("AUTO_SUBMITTED");
+
+    // Subsequent response save must be rejected as locked
+    const lateSave = await request(app)
+      .put(`/api/tests/${attemptId}/response`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ order: 1, status: "ANSWERED", selectedOption: "C" });
+    expect(lateSave.status).toBe(409);
+    expect(lateSave.body.locked).toBe(true);
+  });
 });

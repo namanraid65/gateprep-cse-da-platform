@@ -93,7 +93,9 @@ export default function ResultReviewPage() {
         {attempt.status === "AUTO_SUBMITTED" && (
           <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2 font-semibold">
             <AlertTriangle className="w-4 h-4 shrink-0" />
-            Server deadline expired — this examination was automatically submitted and locked at deadline.
+            {attempt.proctoring?.autoSubmittedReason
+              ? attempt.proctoring.autoSubmittedReason
+              : "Server deadline expired — this examination was automatically submitted and locked at deadline."}
           </div>
         )}
 

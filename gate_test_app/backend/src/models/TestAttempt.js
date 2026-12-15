@@ -80,6 +80,22 @@ const testAttemptSchema = new mongoose.Schema(
     submittedAt: { type: Date, default: null },
     currentQuestionIndex: { type: Number, default: 0 },
 
+    proctoring: {
+      tabSwitchCount: { type: Number, default: 0 },
+      maxTabSwitches: { type: Number, default: 3 },
+      autoSubmittedReason: { type: String, default: "" },
+      events: {
+        type: [
+          {
+            type: { type: String, enum: ["TAB_SWITCH", "WINDOW_BLUR", "FULLSCREEN_EXIT", "COPY_ATTEMPT"] },
+            timestamp: { type: Date, default: Date.now },
+            detail: { type: String, default: "" },
+          },
+        ],
+        default: [],
+      },
+    },
+
     items: { type: [attemptItemSchema], default: [] },
     summary: {
       marksObtained: { type: Number, default: 0 },

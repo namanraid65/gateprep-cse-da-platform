@@ -15,6 +15,9 @@ import {
   AlertCircle,
   Menu,
   X,
+  ShieldAlert,
+  ShieldCheck,
+  Maximize2,
 } from "lucide-react";
 import { apiRequest } from "../utils/api";
 import { useTheme } from "../context/ThemeContext";
@@ -52,6 +55,11 @@ export default function ExamCbtPage() {
   const [calcOpen, setCalcOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [notice, setNotice] = useState("");
+  const [proctorCount, setProctorCount] = useState(0);
+  const [maxStrikes, setMaxStrikes] = useState(3);
+  const [proctorWarning, setProctorWarning] = useState(null);
+  const [isFullscreen, setIsFullscreen] = useState(!!document.fullscreenElement);
+  const [proctorGateAccepted, setProctorGateAccepted] = useState(false);
 
   // Local editable response mirrors the currently active question
   const [selOpt, setSelOpt] = useState("");
@@ -62,6 +70,8 @@ export default function ExamCbtPage() {
   const skewMsRef = useRef(0);
   const qStartTimeRef = useRef(Date.now());
   const autoSubmitTriggeredRef = useRef(false);
+  const lastViolationAtRef = useRef(0);
+  const wasFullscreenRef = useRef(!!document.fullscreenElement);
 
   const syncLocalDraftFromItem = (item) => {
     if (!item) return;
@@ -89,6 +99,8 @@ export default function ExamCbtPage() {
       deadlineMsRef.current = new Date(data.attempt.deadlineAt).getTime();
       const rem = Math.max(0, Math.floor((deadlineMsRef.current - (Date.now() + skewMsRef.current)) / 1000));
       setRemaining(rem);
+      setProctorCount(data.attempt.proctoring?.tabSwitchCount || 0);
+      setMaxStrikes(data.attempt.proctoring?.maxTabSwitches || 3);
     } catch (err) {
       setNotice(err.message);
     } finally {
@@ -145,6 +157,138 @@ export default function ExamCbtPage() {
       clearInterval(serverSync);
     };
   }, [attempt, attemptId, handleSubmitExam, navigate]);
+
+  // Enter native browser fullscreen safely on user interaction
+  const enterFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+        wasFullscreenRef.current = true;
+        setIsFullscreen(true);
+      }
+    } catch {
+      // Browser may block fullscreen outside direct gesture
+    }
+    setProctorGateAccepted(true);
+  }, []);
+
+  // Anti-cheat proctoring: detect tab switches, window focus loss, fullscreen exits, and copy shortcuts
+  const reportViolation = useCallback(
+    async (type, detail) => {
+      if (!attempt || attempt.status !== "IN_PROGRESS" || autoSubmitTriggeredRef.current) return;
+      const nowMs = Date.now();
+      if (nowMs - lastViolationAtRef.current < 900) return; // debounce paired blur + visibilitychange
+      lastViolationAtRef.current = nowMs;
+
+      try {
+        const res = await apiRequest(`/tests/${attemptId}/violation`, {
+          method: "POST",
+          body: { type, detail },
+        });
+        setProctorCount(res.tabSwitchCount ?? 0);
+        setMaxStrikes(res.maxTabSwitches ?? 3);
+
+        if (res.autoSubmitted || res.locked) {
+          autoSubmitTriggeredRef.current = true;
+          if (document.fullscreenElement && document.exitFullscreen) {
+            document.exitFullscreen().catch(() => {});
+          }
+          navigate(`/result/${attemptId}`, { replace: true });
+          return;
+        }
+
+        if (type !== "COPY_ATTEMPT") {
+          setProctorWarning({
+            type,
+            detail,
+            count: res.tabSwitchCount,
+            max: res.maxTabSwitches,
+            remainingWarnings: res.remainingWarnings,
+          });
+        } else {
+          setNotice("Copying or developer tools are disabled during a proctored exam.");
+        }
+      } catch {
+        // Ignore transient network failures
+      }
+    },
+    [attempt, attemptId, navigate]
+  );
+
+  useEffect(() => {
+    if (!attempt || attempt.status !== "IN_PROGRESS") return;
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        reportViolation("TAB_SWITCH", "Switched browser tab or minimized window");
+      }
+    };
+
+    const onWindowBlur = () => {
+      setTimeout(() => {
+        if (!autoSubmitTriggeredRef.current && (document.hidden || !document.hasFocus())) {
+          reportViolation("WINDOW_BLUR", "Moved focus to another window or application");
+        }
+      }, 150);
+    };
+
+    const onFullscreenChange = () => {
+      const active = !!document.fullscreenElement;
+      setIsFullscreen(active);
+      if (wasFullscreenRef.current && !active && !autoSubmitTriggeredRef.current) {
+        reportViolation("FULLSCREEN_EXIT", "Exited fullscreen examination mode");
+      }
+      wasFullscreenRef.current = active;
+    };
+
+    const onContextMenu = (e) => {
+      e.preventDefault();
+    };
+
+    const onCopyCut = (e) => {
+      e.preventDefault();
+      reportViolation("COPY_ATTEMPT", "Attempted to copy/cut exam content");
+    };
+
+    const onKeyDown = (e) => {
+      const k = e.key?.toLowerCase();
+      if (
+        e.key === "F12" ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && ["i", "j", "c"].includes(k)) ||
+        ((e.ctrlKey || e.metaKey) && ["u", "c", "x"].includes(k))
+      ) {
+        e.preventDefault();
+        reportViolation("COPY_ATTEMPT", `Blocked shortcut key (${e.key})`);
+      }
+    };
+
+    const onBeforeUnload = (e) => {
+      if (!autoSubmitTriggeredRef.current) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("blur", onWindowBlur);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("contextmenu", onContextMenu);
+    document.addEventListener("copy", onCopyCut);
+    document.addEventListener("cut", onCopyCut);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("beforeunload", onBeforeUnload);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("contextmenu", onContextMenu);
+      document.removeEventListener("copy", onCopyCut);
+      document.removeEventListener("cut", onCopyCut);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, [attempt, reportViolation]);
 
   const currentItem = items[idx];
 
@@ -308,6 +452,29 @@ export default function ExamCbtPage() {
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
+          <div
+            className={`hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-bold border ${
+              proctorCount > 0
+                ? "bg-amber-900/60 border-amber-500 text-amber-200"
+                : "bg-emerald-950/70 border-emerald-700 text-emerald-300"
+            }`}
+            title="Tab-switch & focus proctoring active"
+          >
+            {proctorCount > 0 ? <ShieldAlert className="w-3.5 h-3.5 text-amber-400" /> : <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />}
+            <span>Proctored · {proctorCount}/{maxStrikes}</span>
+          </div>
+
+          {!isFullscreen && (
+            <button
+              type="button"
+              onClick={enterFullscreen}
+              className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded bg-blue-800 hover:bg-blue-700 text-xs font-semibold transition"
+              title="Lock to Fullscreen Mode"
+            >
+              <Maximize2 className="w-3.5 h-3.5" /> Fullscreen
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setCalcOpen((v) => !v)}
@@ -724,6 +891,67 @@ export default function ExamCbtPage() {
                 {saving ? "Grading..." : "Confirm Submit"}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Proctored Fullscreen Entry Gate */}
+      {!proctorGateAccepted && !isFullscreen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+            <div className="flex items-center gap-2.5 text-blue-900 dark:text-blue-300">
+              <ShieldCheck className="w-6 h-6 text-emerald-600 shrink-0" />
+              <h3 className="text-lg font-bold">Proctored Examination Mode</h3>
+            </div>
+            <ul className="text-xs text-slate-600 dark:text-slate-300 space-y-2 list-disc pl-5">
+              <li>This exam runs in locked fullscreen with continuous tab &amp; window focus monitoring.</li>
+              <li>Switching tabs, minimizing the browser, opening other apps, or exiting fullscreen records a violation strike.</li>
+              <li><strong>{maxStrikes} strikes</strong> will automatically submit and lock your test immediately.</li>
+              <li>Right-click, copying, and developer tools shortcuts are disabled.</li>
+            </ul>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={enterFullscreen}
+                className="w-full py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
+              >
+                <Maximize2 className="w-4 h-4" /> Enter Fullscreen &amp; Start Exam
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Proctoring Violation Warning Overlay */}
+      {proctorWarning && (
+        <div className="fixed inset-0 z-50 bg-rose-950/85 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-6 border-2 border-rose-500 shadow-2xl space-y-4">
+            <div className="flex items-center gap-2.5 text-rose-700 dark:text-rose-400">
+              <ShieldAlert className="w-7 h-7 shrink-0" />
+              <div>
+                <h3 className="text-base font-bold">Tab Switch / Focus Violation Detected!</h3>
+                <p className="text-xs font-semibold">
+                  Strike {proctorWarning.count} of {proctorWarning.max} recorded on server
+                </p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-700 dark:text-slate-300">
+              <strong>Reason:</strong> {proctorWarning.detail}. Shifting tabs, opening external windows, or leaving fullscreen is not permitted during GATE CBT.
+              {" "}
+              <span className="font-bold text-rose-600">
+                {proctorWarning.remainingWarnings} warning{proctorWarning.remainingWarnings === 1 ? "" : "s"} remaining before automatic submission!
+              </span>
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setProctorWarning(null);
+                enterFullscreen();
+              }}
+              className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition"
+            >
+              Return to Fullscreen Examination
+            </button>
           </div>
         </div>
       )}

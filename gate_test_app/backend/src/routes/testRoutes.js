@@ -198,6 +198,7 @@ router.get("/:id", requireAuth, async (req, res, next) => {
         currentQuestionIndex: attempt.currentQuestionIndex,
         remainingSeconds,
         serverNow: now,
+        proctoring: attempt.proctoring || { tabSwitchCount: 0, maxTabSwitches: 3, autoSubmittedReason: "", events: [] },
         summary: isCompleted ? attempt.summary : null,
       },
       items: populatedItems,
@@ -295,6 +296,77 @@ router.post("/:id/submit", requireAuth, async (req, res, next) => {
       status: attempt.status,
       submittedAt: attempt.submittedAt,
       summary: attempt.summary,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const violationSchema = z.object({
+  type: z.enum(["TAB_SWITCH", "WINDOW_BLUR", "FULLSCREEN_EXIT", "COPY_ATTEMPT"]),
+  detail: z.string().max(200).optional().default(""),
+});
+
+// Log proctoring violation (tab switch / window blur / fullscreen exit) & enforce max-strikes auto-submit
+router.post("/:id/violation", requireAuth, async (req, res, next) => {
+  try {
+    const attempt = await TestAttempt.findById(req.params.id);
+    if (!attempt) return res.status(404).json({ error: "Test attempt not found" });
+    if (attempt.userId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ error: "Access denied" });
+    }
+
+    const now = new Date();
+    const locked = await checkAndEnforceDeadline(attempt, now);
+    if (locked) {
+      return res.json({
+        locked: true,
+        autoSubmitted: true,
+        status: attempt.status,
+        tabSwitchCount: attempt.proctoring?.tabSwitchCount || 0,
+        maxTabSwitches: attempt.proctoring?.maxTabSwitches || 3,
+        remainingWarnings: 0,
+      });
+    }
+
+    const parsed = violationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid proctoring event" });
+    }
+
+    if (!attempt.proctoring) {
+      attempt.proctoring = { tabSwitchCount: 0, maxTabSwitches: 3, autoSubmittedReason: "", events: [] };
+    }
+
+    const { type, detail } = parsed.data;
+    attempt.proctoring.events.push({ type, timestamp: now, detail });
+
+    let autoSubmitted = false;
+    if (type === "TAB_SWITCH" || type === "WINDOW_BLUR" || type === "FULLSCREEN_EXIT") {
+      attempt.proctoring.tabSwitchCount = Number(attempt.proctoring.tabSwitchCount || 0) + 1;
+      const limit = Number(attempt.proctoring.maxTabSwitches || 3);
+
+      if (attempt.proctoring.tabSwitchCount >= limit) {
+        attempt.proctoring.autoSubmittedReason = `Examination auto-submitted after ${attempt.proctoring.tabSwitchCount}/${limit} tab-switch or focus-loss violations.`;
+        await finalizeAttempt(attempt, "AUTO_SUBMITTED", now);
+        autoSubmitted = true;
+      }
+    }
+
+    if (!autoSubmitted) {
+      await attempt.save();
+    }
+
+    const limit = Number(attempt.proctoring.maxTabSwitches || 3);
+    const count = Number(attempt.proctoring.tabSwitchCount || 0);
+    res.json({
+      locked: autoSubmitted,
+      autoSubmitted,
+      status: attempt.status,
+      tabSwitchCount: count,
+      maxTabSwitches: limit,
+      remainingWarnings: Math.max(0, limit - count),
+      autoSubmittedReason: attempt.proctoring.autoSubmittedReason || "",
     });
   } catch (err) {
     next(err);
