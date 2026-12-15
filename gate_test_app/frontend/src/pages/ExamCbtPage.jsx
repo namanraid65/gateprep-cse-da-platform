@@ -18,8 +18,12 @@ import {
   ShieldAlert,
   ShieldCheck,
   Maximize2,
+  FileText,
+  Info,
+  User,
 } from "lucide-react";
 import { apiRequest } from "../utils/api";
+import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import RichContent, { resolveAssetUrl } from "../components/RichContent";
 import ScientificCalculatorModal from "../components/ScientificCalculatorModal";
@@ -43,6 +47,7 @@ function formatSeconds(sec) {
 export default function ExamCbtPage() {
   const { attemptId } = useParams();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { dark, toggleTheme } = useTheme();
 
   const [attempt, setAttempt] = useState(null);
@@ -53,6 +58,8 @@ export default function ExamCbtPage() {
   const [saving, setSaving] = useState(false);
   const [submitModal, setSubmitModal] = useState(false);
   const [calcOpen, setCalcOpen] = useState(false);
+  const [qpModalOpen, setQpModalOpen] = useState(false);
+  const [instModalOpen, setInstModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [proctorCount, setProctorCount] = useState(0);
@@ -446,7 +453,7 @@ export default function ExamCbtPage() {
       <header className="bg-blue-950 text-white px-4 py-2.5 flex items-center justify-between gap-4 border-b border-blue-900 shrink-0">
         <div className="min-w-0">
           <div className="text-xs font-semibold text-blue-300 uppercase tracking-wider">
-            GATEPrep CBT · {attempt?.stream} Mode
+            GATEPrep CSE CBT · IIT Pattern
           </div>
           <div className="font-bold text-sm sm:text-base truncate">{attempt?.title}</div>
         </div>
@@ -474,6 +481,24 @@ export default function ExamCbtPage() {
               <Maximize2 className="w-3.5 h-3.5" /> Fullscreen
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setQpModalOpen(true)}
+            className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded bg-blue-900 hover:bg-blue-800 text-xs font-semibold transition"
+            title="View Entire Question Paper"
+          >
+            <FileText className="w-3.5 h-3.5" /> Question Paper
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setInstModalOpen(true)}
+            className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded bg-blue-900 hover:bg-blue-800 text-xs font-semibold transition"
+            title="View Examination Instructions"
+          >
+            <Info className="w-3.5 h-3.5" /> Instructions
+          </button>
 
           <button
             type="button"
@@ -792,6 +817,23 @@ export default function ExamCbtPage() {
             paletteOpen ? "fixed inset-y-0 right-0 z-40 flex" : "hidden lg:flex"
           } w-80 flex-col bg-slate-50 dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shrink-0`}
         >
+          {/* TCS iON Candidate Identity Header */}
+          <div className="px-4 py-2.5 bg-blue-900/10 dark:bg-blue-950/50 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-full bg-blue-900 text-white flex items-center justify-center shrink-0">
+                <User className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Candidate</div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{user?.name || "GATE Candidate"}</div>
+              </div>
+            </div>
+            <div className="flex md:hidden gap-1">
+              <button type="button" onClick={() => setQpModalOpen(true)} className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold">QP</button>
+              <button type="button" onClick={() => setInstModalOpen(true)} className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold">Info</button>
+            </div>
+          </div>
+
           <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-2.5 text-[11px]">
             <div className="font-bold text-xs text-slate-900 dark:text-white uppercase tracking-wider">Question Palette Legend</div>
             <div className="grid grid-cols-2 gap-2">
@@ -952,6 +994,67 @@ export default function ExamCbtPage() {
             >
               Return to Fullscreen Examination
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Question Paper Overview Modal (TCS iON View QP) */}
+      {qpModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+          <div className="w-full max-w-4xl max-h-[85vh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-3 bg-blue-950 text-white flex items-center justify-between">
+              <span className="font-bold text-sm flex items-center gap-2">
+                <FileText className="w-4 h-4" /> Complete Question Paper ({items.length} Questions)
+              </span>
+              <button type="button" onClick={() => setQpModalOpen(false)} className="hover:text-slate-300">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {items.map((it, i) => (
+                <div key={it.order} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-blue-900 dark:text-blue-300">
+                      Q.{it.order} · [{it.question?.qtype}] · {it.sectionName} · +{it.marks}M
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQpModalOpen(false);
+                        handleJump(i);
+                      }}
+                      className="px-2.5 py-1 rounded bg-blue-900 text-white text-[11px] font-semibold hover:bg-blue-800"
+                    >
+                      Go to Q.{it.order}
+                    </button>
+                  </div>
+                  <RichContent html={it.question?.stemHtml} className="text-xs" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Official GATE Instructions Modal */}
+      {instModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[85vh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-3 bg-blue-950 text-white flex items-center justify-between">
+              <span className="font-bold text-sm flex items-center gap-2">
+                <Info className="w-4 h-4" /> GATE CSE General Instructions &amp; Marking Rules
+              </span>
+              <button type="button" onClick={() => setInstModalOpen(false)} className="hover:text-slate-300">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              <p><strong>1. Clock &amp; Auto-Submission:</strong> The countdown timer is controlled strictly by the server. When time expires, the examination submits and grades automatically.</p>
+              <p><strong>2. Marking Scheme:</strong> 1-Mark MCQ carries <strong>-1/3</strong> negative mark; 2-Mark MCQ carries <strong>-2/3</strong> negative mark. MSQs (exact full-set match only, no partial credit) and NATs carry <strong>zero negative marking</strong>.</p>
+              <p><strong>3. Question Palette Evaluation:</strong> Answers saved under both <strong>Answered</strong> (Green) and <strong>Answered &amp; Marked for Review</strong> (Purple with green border) are evaluated in your final score.</p>
+              <p><strong>4. Virtual Scientific Calculator:</strong> Toggle <strong>DEG/RAD</strong> accurately before trigonometric calculations. Memory keys (MC/MR/MS/M+/M-) and inverse/logarithmic functions are supported.</p>
+              <p><strong>5. Proctoring Rules:</strong> Switching browser tabs, shifting focus outside the exam window, or exiting fullscreen logs a server violation strike. <strong>{maxStrikes} strikes</strong> trigger immediate auto-submission.</p>
+            </div>
           </div>
         </div>
       )}
