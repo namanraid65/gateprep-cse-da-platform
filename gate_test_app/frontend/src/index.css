@@ -1,0 +1,68 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+}
+
+.gate-content p {
+  margin-bottom: 0.5rem;
+  line-height: 1.65;
+}
+
+.gate-content pre {
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  margin: 0.6rem 0;
+}
+
+.gate-content table {
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.88rem;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.gate-content th,
+.gate-content td {
+  border: 1px solid #cbd5e1;
+  padding: 0.4rem 0.65rem;
+  text-align: left;
+}
+
+.dark .gate-content th,
+.dark .gate-content td {
+  border-color: #334155;
+}
+
+.gate-content th {
+  background: #1e3a5f;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.gate-content .math-block {
+  margin: 0.6rem 0;
+  overflow-x: auto;
+}
+
+.gate-content img {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.dark .gate-content .math-block img,
+.dark .gate-content img.math-inline {
+  filter: invert(0.92) hue-rotate(180deg);
+}

@@ -1,0 +1,334 @@
+import express from "express";
+import { z } from "zod";
+import { Question } from "../models/Question.js";
+import { User } from "../models/User.js";
+import { requireAuth } from "../middleware/auth.js";
+import { computeNegativeMarks } from "../services/testGeneratorService.js";
+import { parseNatRanges } from "../services/gradingService.js";
+
+const router = express.Router();
+
+// Hierarchical Syllabus & PYQ Paper Metadata
+router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
+  try {
+    const stream = req.query.stream === "DA" ? "DA" : req.query.stream === "CS" ? "CS" : null;
+    const matchStage = { isValidated: true };
+    if (stream) matchStage.streams = stream;
+
+    const treeAgg = await Question.aggregate([
+      { $match: matchStage },
+      {
+        $group: {
+          _id: { subject: "$subject", topic: "$topic", subtopic: "$subtopic" },
+          count: { $sum: 1 },
+          mcq: { $sum: { $cond: [{ $eq: ["$qtype", "MCQ"] }, 1, 0] } },
+          msq: { $sum: { $cond: [{ $eq: ["$qtype", "MSQ"] }, 1, 0] } },
+          nat: { $sum: { $cond: [{ $eq: ["$qtype", "NAT"] }, 1, 0] } },
+          easy: { $sum: { $cond: [{ $eq: ["$difficulty", "Easy"] }, 1, 0] } },
+          medium: { $sum: { $cond: [{ $eq: ["$difficulty", "Medium"] }, 1, 0] } },
+          hard: { $sum: { $cond: [{ $eq: ["$difficulty", "Hard"] }, 1, 0] } },
+        },
+      },
+      { $sort: { "_id.subject": 1, "_id.topic": 1, "_id.subtopic": 1 } },
+    ]);
+
+    const subjMap = new Map();
+    for (const row of treeAgg) {
+      const { subject, topic, subtopic } = row._id;
+      if (!subjMap.has(subject)) {
+        subjMap.set(subject, { subject, count: 0, topics: new Map() });
+      }
+      const sObj = subjMap.get(subject);
+      sObj.count += row.count;
+      if (!sObj.topics.has(topic)) {
+        sObj.topics.set(topic, { topic, count: 0, subtopics: [] });
+      }
+      const tObj = sObj.topics.get(topic);
+      tObj.count += row.count;
+      tObj.subtopics.push({
+        subtopic,
+        count: row.count,
+        mcq: row.mcq,
+        msq: row.msq,
+        nat: row.nat,
+        easy: row.easy,
+        medium: row.medium,
+        hard: row.hard,
+      });
+    }
+
+    const PREFERRED_ORDER = [
+      "Engineering Mathematics",
+      "Artificial Intelligence",
+      "Machine Learning",
+      "Digital Logic",
+      "Computer Organization and Architecture",
+      "Programming and Data Structures",
+      "Algorithms",
+      "Theory of Computation",
+      "Compiler Design",
+      "Operating System",
+      "Databases",
+      "Computer Networks",
+      "General Aptitude",
+      "Out of GATE 2027 Syllabus (Legacy Topics)",
+    ];
+
+    const syllabus = [...subjMap.values()]
+      .sort((a, b) => {
+        const ia = PREFERRED_ORDER.indexOf(a.subject);
+        const ib = PREFERRED_ORDER.indexOf(b.subject);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      })
+      .map((s) => ({
+        subject: s.subject,
+        count: s.count,
+        topics: [...s.topics.values()],
+      }));
+
+    const papers = await Question.aggregate([
+      { $match: { sourceType: "PYQ", isValidated: true, paperId: { $ne: "" } } },
+      {
+        $group: {
+          _id: { paperId: "$paperId", year: "$year", session: "$session" },
+          count: { $sum: 1 },
+          totalMarks: { $sum: "$marks" },
+          mcq: { $sum: { $cond: [{ $eq: ["$qtype", "MCQ"] }, 1, 0] } },
+          msq: { $sum: { $cond: [{ $eq: ["$qtype", "MSQ"] }, 1, 0] } },
+          nat: { $sum: { $cond: [{ $eq: ["$qtype", "NAT"] }, 1, 0] } },
+        },
+      },
+      { $sort: { "_id.year": -1, "_id.paperId": 1 } },
+    ]);
+
+    res.json({
+      syllabus,
+      papers: papers.map((p) => ({
+        paperId: p._id.paperId,
+        year: p._id.year,
+        session: p._id.session || "Single Session",
+        count: p.count,
+        totalMarks: p.totalMarks,
+        mcq: p.mcq,
+        msq: p.msq,
+        nat: p.nat,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Count matching questions for Custom Test preview
+router.get("/meta/count", requireAuth, async (req, res, next) => {
+  try {
+    const query = { isValidated: true };
+    if (req.query.stream) query.streams = req.query.stream;
+    if (req.query.subjects) query.subject = { $in: String(req.query.subjects).split("|").filter(Boolean) };
+    if (req.query.topics) query.topic = { $in: String(req.query.topics).split("|").filter(Boolean) };
+    if (req.query.subtopics) query.subtopic = { $in: String(req.query.subtopics).split("|").filter(Boolean) };
+    if (req.query.difficulties) query.difficulty = { $in: String(req.query.difficulties).split("|").filter(Boolean) };
+    if (req.query.qtypes) query.qtype = { $in: String(req.query.qtypes).split("|").filter(Boolean) };
+    if (req.query.sourceTypes) query.sourceType = { $in: String(req.query.sourceTypes).split("|").filter(Boolean) };
+
+    const count = await Question.countDocuments(query);
+    res.json({ available: count });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Bookmarked questions list (must appear before /:id routes)
+router.get("/bookmarks/list", requireAuth, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user._id).populate("bookmarks").lean();
+    res.json({ bookmarks: user?.bookmarks || [] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Browse Question Bank (paginated, filterable)
+router.get("/", requireAuth, async (req, res, next) => {
+  try {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const query = {};
+    if (req.query.stream) query.streams = req.query.stream;
+    if (req.query.subject) query.subject = req.query.subject;
+    if (req.query.topic) query.topic = req.query.topic;
+    if (req.query.subtopic) query.subtopic = req.query.subtopic;
+    if (req.query.difficulty) query.difficulty = req.query.difficulty;
+    if (req.query.qtype) query.qtype = req.query.qtype;
+    if (req.query.sourceType) query.sourceType = req.query.sourceType;
+    if (req.query.year) query.year = Number(req.query.year);
+    if (req.query.validated === "false") query.isValidated = false;
+    else if (req.query.validated === "true") query.isValidated = true;
+
+    if (req.query.search) {
+      const rx = new RegExp(String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+      query.$or = [{ stemHtml: rx }, { topic: rx }, { subtopic: rx }, { uid: rx }];
+    }
+
+    const [items, total] = await Promise.all([
+      Question.find(query)
+        .sort({ isValidated: 1, year: -1, createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Question.countDocuments(query),
+    ]);
+
+    res.json({
+      items,
+      total,
+      page,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const createQuestionSchema = z.object({
+  streams: z.array(z.enum(["CS", "DA"])).min(1).default(["CS"]),
+  sourceType: z.enum(["MANUAL_VERIFIED", "AI_GENERATED"]).default("MANUAL_VERIFIED"),
+  subject: z.string().min(2),
+  topic: z.string().min(2),
+  subtopic: z.string().min(2),
+  difficulty: z.enum(["Easy", "Medium", "Hard"]).default("Medium"),
+  qtype: z.enum(["MCQ", "MSQ", "NAT"]),
+  marks: z.union([z.literal(1), z.literal(2)]).default(1),
+  stemHtml: z.string().min(5),
+  codeHtml: z.string().optional().default(""),
+  options: z
+    .object({
+      A: z.object({ html: z.string().optional().default(""), img: z.string().nullable().optional() }).optional(),
+      B: z.object({ html: z.string().optional().default(""), img: z.string().nullable().optional() }).optional(),
+      C: z.object({ html: z.string().optional().default(""), img: z.string().nullable().optional() }).optional(),
+      D: z.object({ html: z.string().optional().default(""), img: z.string().nullable().optional() }).optional(),
+    })
+    .optional(),
+  answerKey: z.string().min(1),
+  natTolerance: z.number().min(0).max(10).optional().default(0.01),
+  explanationHtml: z.string().min(5),
+});
+
+// Add question (Manual verified or AI-generated awaiting validation; NEVER labeled PYQ)
+router.post("/", requireAuth, async (req, res, next) => {
+  try {
+    const parsed = createQuestionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid question payload" });
+    }
+    const d = parsed.data;
+    if (d.qtype !== "NAT") {
+      const opts = d.options || {};
+      if (!opts.A?.html?.trim() || !opts.B?.html?.trim() || !opts.C?.html?.trim() || !opts.D?.html?.trim()) {
+        return res.status(400).json({ error: "All 4 options (A, B, C, D) are required for MCQ and MSQ questions" });
+      }
+    }
+
+    let natMin = null;
+    let natMax = null;
+    if (d.qtype === "NAT") {
+      const rng = parseNatRanges(d.answerKey);
+      if (!rng.ranges.length) {
+        return res.status(400).json({ error: "NAT answerKey must be a number or range (e.g. '42' or '1.2 to 1.4')" });
+      }
+      natMin = rng.ranges[0][0];
+      natMax = rng.ranges[0][1];
+    }
+
+    const uid = `${d.sourceType === "AI_GENERATED" ? "AI" : "MAN"}|${Date.now()}|${Math.floor(Math.random() * 9000 + 1000)}`;
+    const isAi = d.sourceType === "AI_GENERATED";
+
+    const doc = await Question.create({
+      uid,
+      streams: d.streams,
+      sourceType: d.sourceType,
+      // Enforce requirement: AI-generated questions must be independently validated before entering active test bank
+      isValidated: !isAi,
+      validatedBy: isAi ? "Pending Independent Review" : req.user.name,
+      validationNotes: isAi ? "Awaiting independent verification before live test eligibility" : "Manually added and verified",
+      subject: d.subject.trim(),
+      topic: d.topic.trim(),
+      subtopic: d.subtopic.trim(),
+      difficulty: d.difficulty,
+      qtype: d.qtype,
+      marks: d.marks,
+      negativeMarks: computeNegativeMarks(d.qtype, d.marks),
+      stemHtml: d.stemHtml.includes("<") ? d.stemHtml : `<p>${d.stemHtml}</p>`,
+      codeHtml: d.codeHtml,
+      options: d.options || {
+        A: { html: "", img: null },
+        B: { html: "", img: null },
+        C: { html: "", img: null },
+        D: { html: "", img: null },
+      },
+      answerKey: d.answerKey.trim(),
+      natMin,
+      natMax,
+      natTolerance: d.natTolerance,
+      explanationHtml: d.explanationHtml.includes("<") ? d.explanationHtml : `<p>${d.explanationHtml}</p>`,
+      createdBy: req.user._id,
+    });
+
+    res.status(201).json({ question: doc });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Independent validation endpoint for AI-generated practice questions
+router.post("/:id/validate", requireAuth, async (req, res, next) => {
+  try {
+    const q = await Question.findById(req.params.id);
+    if (!q) return res.status(404).json({ error: "Question not found" });
+    const checks = [];
+    if (q.stemHtml.trim().length < 10) checks.push("Stem too short");
+    if (q.explanationHtml.trim().length < 10) checks.push("Explanation too short");
+    if (q.qtype !== "NAT") {
+      if (!["A", "B", "C", "D"].every((k) => q.options?.[k]?.html?.trim())) {
+        checks.push("Missing options A-D");
+      }
+      if (q.qtype === "MCQ" && !/^[A-D]$/i.test(q.answerKey.trim())) {
+        checks.push("MCQ answer must be single letter A-D");
+      }
+    } else if (parseNatRanges(q.answerKey).ranges.length === 0) {
+      checks.push("Invalid NAT numerical range");
+    }
+    if (checks.length > 0) {
+      return res.status(400).json({ error: `Validation checks failed: ${checks.join(", ")}` });
+    }
+    q.isValidated = true;
+    q.validatedBy = req.user.name;
+    q.validationNotes = req.body?.notes || "Independently verified and promoted to active practice bank";
+    await q.save();
+    res.json({ question: q });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Toggle question bookmark
+router.post("/:id/bookmark", requireAuth, async (req, res, next) => {
+  try {
+    const q = await Question.findById(req.params.id).select("_id");
+    if (!q) return res.status(404).json({ error: "Question not found" });
+
+    const idStr = q._id.toString();
+    const exists = req.user.bookmarks.some((b) => b.toString() === idStr);
+    if (exists) {
+      req.user.bookmarks = req.user.bookmarks.filter((b) => b.toString() !== idStr);
+    } else {
+      req.user.bookmarks.push(q._id);
+    }
+    await req.user.save();
+    res.json({ bookmarked: !exists, bookmarks: req.user.bookmarks });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;

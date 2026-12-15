@@ -1,0 +1,12 @@
+# Dependencies
+**/node_modules/
+
+# Local runtime MongoDB storage & secrets (rebuilt cleanly via `npm run seed`)
+gate_test_app/backend/db_data/
+gate_test_app/backend/.env
+
+# Build & log artifacts
+gate_test_app/frontend/dist/
+*.log
+.DS_Store
+Thumbs.db

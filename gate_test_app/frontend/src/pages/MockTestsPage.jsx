@@ -1,0 +1,175 @@
+import React, { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Award, Clock, FileCheck, ShieldCheck, Play } from "lucide-react";
+import AppShell from "../components/AppShell";
+import { apiRequest } from "../utils/api";
+import { useAuth } from "../context/AuthContext";
+
+export default function MockTestsPage() {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const [stream, setStream] = useState(user?.targetStream || "CS");
+  const [syllabus, setSyllabus] = useState([]);
+  const [selectedSubjects, setSelectedSubjects] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    apiRequest(`/questions/meta/syllabus?stream=${stream}`)
+      .then((res) => setSyllabus((res.syllabus || []).filter((s) => s.subject !== "General Aptitude")))
+      .catch(console.error);
+  }, [stream]);
+
+  const toggleSubj = (s) => {
+    setSelectedSubjects((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]));
+  };
+
+  const launchMock = async (label) => {
+    setError("");
+    setBusy(true);
+    try {
+      const res = await apiRequest("/tests/start", {
+        method: "POST",
+        body: {
+          mode: "FULL_MOCK",
+          stream,
+          subjects: selectedSubjects,
+          negativeMarkingEnabled: true,
+          title: label,
+        },
+      });
+      navigate(`/exam/${res.attemptId}`);
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <AppShell title="Full-Length GATE Mock Tests (65 Qs · 100 Marks · 180 Mins)">
+      <div className="space-y-6">
+        <div className="bg-gradient-to-r from-blue-950 to-slate-900 text-white rounded-2xl p-6 shadow-md">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-2 max-w-2xl">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-800/70 text-xs font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> Official IIT GATE Pattern Simulation
+              </div>
+              <h2 className="text-2xl font-bold">Full-Length GATE {stream} Mock Examination</h2>
+              <p className="text-sm text-slate-300">
+                10 General Aptitude questions (15 Marks) + 55 Technical questions (85 Marks) with strict server-side
+                180-minute deadline enforcement, official negative marking (-1/3 &amp; -2/3 on MCQs), and instant analytics.
+              </p>
+            </div>
+            <div className="flex gap-2 bg-slate-800/80 p-1 rounded-lg">
+              {["CS", "DA"].map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => {
+                    setStream(st);
+                    setSelectedSubjects([]);
+                  }}
+                  className={`px-4 py-1.5 rounded-md text-xs font-bold transition ${
+                    stream === st ? "bg-blue-600 text-white" : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  GATE {st}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6">
+            {[
+              { icon: FileCheck, k: "65 Questions", v: "10 GA + 55 Technical" },
+              { icon: Award, k: "100 Marks", v: "30×1M + 35×2M" },
+              { icon: Clock, k: "180 Minutes", v: "Auto-submit on expiry" },
+              { icon: ShieldCheck, k: "MCQ · MSQ · NAT", v: "Strict GATE Marking" },
+            ].map((b) => {
+              const Icon = b.icon;
+              return (
+                <div key={b.k} className="bg-white/10 rounded-xl p-3">
+                  <Icon className="w-4 h-4 text-blue-300 mb-1" />
+                  <div className="text-sm font-bold">{b.k}</div>
+                  <div className="text-[11px] text-slate-300">{b.v}</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {error && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>
+        )}
+
+        {/* Subject Weightage Selection */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div>
+            <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+              Technical Subject Scope (Optional — Leave unselected for ALL GATE {stream} Subjects)
+            </h3>
+            <p className="text-xs text-slate-500">
+              General Aptitude (15 Marks) is automatically included. Pick specific technical subjects or leave empty for full syllabus.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {syllabus.map((s) => {
+              const active = selectedSubjects.includes(s.subject);
+              return (
+                <button
+                  key={s.subject}
+                  type="button"
+                  onClick={() => toggleSubj(s.subject)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                    active
+                      ? "bg-blue-900 text-white border-blue-900"
+                      : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  {s.subject} ({s.count})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Ready-to-launch mock cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {[
+            {
+              title: `GATE ${stream} Full Mock Test #1`,
+              desc: "Balanced mix across all syllabus subjects following official 1M/2M section quotas.",
+            },
+            {
+              title: `GATE ${stream} Full Mock Test #2 (Fresh Set)`,
+              desc: "Randomized non-repeating draw prioritizing high-yield analytical and conceptual items.",
+            },
+            {
+              title: `GATE ${stream} Speed & Accuracy Mock`,
+              desc: "Full 180-minute examination pressure drill with comprehensive post-test analytics.",
+            },
+          ].map((m) => (
+            <div
+              key={m.title}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4"
+            >
+              <div>
+                <h4 className="font-bold text-slate-900 dark:text-white">{m.title}</h4>
+                <p className="text-xs text-slate-500 mt-1.5">{m.desc}</p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => launchMock(m.title)}
+                className="w-full py-2.5 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition disabled:opacity-60"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {busy ? "Generating Exam..." : "Start 180-Min Full Exam"}
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </AppShell>
+  );
+}
