@@ -3,7 +3,7 @@ import { z } from "zod";
 import { Question } from "../models/Question.js";
 import { User } from "../models/User.js";
 import { requireAuth } from "../middleware/auth.js";
-import { computeNegativeMarks } from "../services/testGeneratorService.js";
+import { computeNegativeMarks, getMockBlueprint } from "../services/testGeneratorService.js";
 import { parseNatRanges } from "../services/gradingService.js";
 
 const router = express.Router();
@@ -103,6 +103,7 @@ router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
 
     res.json({
       syllabus,
+      blueprint: getMockBlueprint(stream || "CS"),
       papers: papers.map((p) => ({
         paperId: p._id.paperId,
         year: p._id.year,

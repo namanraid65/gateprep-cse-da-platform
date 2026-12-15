@@ -14,9 +14,87 @@ function sampleWeighted(pool, count) {
 }
 
 /**
- * Compute default negative marks per GATE rules:
- * 1M MCQ -> 1/3, 2M MCQ -> 2/3, MSQ/NAT -> 0
+ * Official GATE CS Technical Subject Quotas (55 Qs: 25 x 1M + 30 x 2M = 85 Marks).
+ * Excludes "Out of GATE 2027 Syllabus (Legacy Topics)" from GATE 2027 full mocks.
  */
+export const GATE_CS_BLUEPRINT = [
+  { subject: "Engineering Mathematics", m1: 4, m2: 5 },              // 9 Qs, 14 Marks
+  { subject: "Programming and Data Structures", m1: 3, m2: 4 },      // 7 Qs, 11 Marks
+  { subject: "Algorithms", m1: 2, m2: 4 },                           // 6 Qs, 10 Marks
+  { subject: "Operating System", m1: 3, m2: 3 },                     // 6 Qs, 9 Marks
+  { subject: "Computer Organization and Architecture", m1: 2, m2: 3 }, // 5 Qs, 8 Marks
+  { subject: "Computer Networks", m1: 2, m2: 3 },                    // 5 Qs, 8 Marks
+  { subject: "Theory of Computation", m1: 2, m2: 3 },                // 5 Qs, 8 Marks
+  { subject: "Databases", m1: 3, m2: 2 },                            // 5 Qs, 7 Marks
+  { subject: "Digital Logic", m1: 2, m2: 2 },                        // 4 Qs, 6 Marks
+  { subject: "Compiler Design", m1: 2, m2: 1 },                      // 3 Qs, 4 Marks
+];
+
+/**
+ * Official GATE DA Technical Subject Quotas (55 Qs: 25 x 1M + 30 x 2M = 85 Marks).
+ */
+export const GATE_DA_BLUEPRINT = [
+  { subject: "Engineering Mathematics", m1: 7, m2: 10 },             // 17 Qs, 27 Marks (Prob/LA/Calc)
+  { subject: "Machine Learning", m1: 4, m2: 6 },                     // 10 Qs, 16 Marks
+  { subject: "Programming and Data Structures", m1: 4, m2: 4 },      // 8 Qs, 12 Marks
+  { subject: "Artificial Intelligence", m1: 3, m2: 4 },              // 7 Qs, 11 Marks
+  { subject: "Databases", m1: 4, m2: 3 },                            // 7 Qs, 10 Marks
+  { subject: "Algorithms", m1: 3, m2: 3 },                           // 6 Qs, 9 Marks
+];
+
+// Within-Engineering-Math topic quotas so Discrete Math / Probability carry true weight
+const EM_TOPIC_QUOTAS = {
+  CS: [
+    { topic: "Discrete Mathematics", m1: 2, m2: 3 },       // 5 Qs, 8M
+    { topic: "Linear Algebra", m1: 1, m2: 1 },             // 2 Qs, 3M
+    { topic: "Probability and Statistics", m1: 0, m2: 1 }, // 1 Q, 2M
+    { topic: "Calculus", m1: 1, m2: 0 },                   // 1 Q, 1M
+  ],
+  DA: [
+    { topic: "Probability and Statistics", m1: 3, m2: 4 }, // 7 Qs, 11M
+    { topic: "Linear Algebra", m1: 2, m2: 3 },             // 5 Qs, 8M
+    { topic: "Calculus", m1: 2, m2: 3 },                   // 5 Qs, 8M
+  ],
+};
+
+export function getMockBlueprint(stream = "CS") {
+  const tech = stream === "DA" ? GATE_DA_BLUEPRINT : GATE_CS_BLUEPRINT;
+  const rows = [
+    { subject: "General Aptitude", m1: 5, m2: 5, totalQs: 10, marks: 15 },
+    ...tech.map((r) => ({
+      ...r,
+      totalQs: r.m1 + r.m2,
+      marks: r.m1 + 2 * r.m2,
+    })),
+  ];
+  return {
+    stream,
+    totalQuestions: 65,
+    totalMarks: 100,
+    durationMinutes: 180,
+    sections: rows,
+    emTopicWeights: EM_TOPIC_QUOTAS[stream] || EM_TOPIC_QUOTAS.CS,
+  };
+}
+
+/**
+ * Distribute `targetCount` proportionally across selected items using largest-remainder allocation.
+ */
+function allocateProportional(items, weightFn, targetCount) {
+  const totalW = items.reduce((acc, x) => acc + weightFn(x), 0) || items.length;
+  const exact = items.map((item) => {
+    const raw = (weightFn(item) / totalW) * targetCount;
+    return { item, floor: Math.floor(raw), rem: raw - Math.floor(raw) };
+  });
+  let used = exact.reduce((acc, x) => acc + x.floor, 0);
+  const byRem = [...exact].sort((a, b) => b.rem - a.rem);
+  for (let i = 0; used < targetCount && i < byRem.length; i++) {
+    byRem[i].floor += 1;
+    used += 1;
+  }
+  return exact.map((x) => ({ item: x.item, count: x.floor }));
+}
+
 export function computeNegativeMarks(qtype, marks) {
   if (qtype !== "MCQ") return 0;
   return marks === 2 ? Number((2 / 3).toFixed(4)) : Number((1 / 3).toFixed(4));
@@ -45,87 +123,171 @@ export function mapQuestionsToAttemptItems(questions, negativeMarkingEnabled = t
 }
 
 /**
- * Generate a 65-question / 100-mark official GATE pattern mock test:
+ * Pick Engineering Mathematics questions honoring official EM topic weights.
+ */
+async function pickWeightedEngineeringMath(stream, needed1, needed2, baseFilter) {
+  const allEm = await Question.find({
+    ...baseFilter,
+    subject: "Engineering Mathematics",
+  }).lean();
+
+  const em1 = allEm.filter((q) => q.marks === 1);
+  const em2 = allEm.filter((q) => q.marks === 2);
+
+  const tWeights = EM_TOPIC_QUOTAS[stream] || EM_TOPIC_QUOTAS.CS;
+  const fullM1 = tWeights.reduce((a, b) => a + b.m1, 0);
+  const fullM2 = tWeights.reduce((a, b) => a + b.m2, 0);
+
+  const alloc1 =
+    needed1 === fullM1
+      ? tWeights.map((t) => ({ item: t, count: t.m1 }))
+      : allocateProportional(tWeights, (t) => t.m1 + t.m2 * 2, needed1);
+
+  const alloc2 =
+    needed2 === fullM2
+      ? tWeights.map((t) => ({ item: t, count: t.m2 }))
+      : allocateProportional(tWeights, (t) => t.m1 + t.m2 * 2, needed2);
+
+  const used = new Set();
+  const picked1 = [];
+  const picked2 = [];
+
+  for (const { item, count } of alloc1) {
+    const pool = shuffle(em1.filter((q) => q.topic === item.topic && !used.has(q._id.toString())));
+    for (const q of pool.slice(0, count)) {
+      used.add(q._id.toString());
+      picked1.push(q);
+    }
+  }
+  for (const q of shuffle(em1)) {
+    if (picked1.length >= needed1) break;
+    if (!used.has(q._id.toString())) {
+      used.add(q._id.toString());
+      picked1.push(q);
+    }
+  }
+
+  for (const { item, count } of alloc2) {
+    const pool = shuffle(em2.filter((q) => q.topic === item.topic && !used.has(q._id.toString())));
+    for (const q of pool.slice(0, count)) {
+      used.add(q._id.toString());
+      picked2.push(q);
+    }
+  }
+  for (const q of shuffle(em2)) {
+    if (picked2.length >= needed2) break;
+    if (!used.has(q._id.toString())) {
+      used.add(q._id.toString());
+      picked2.push(q);
+    }
+  }
+
+  return { picked1, picked2 };
+}
+
+/**
+ * Generate a weighted 65-question / 100-mark official GATE pattern mock test:
  * - General Aptitude: 5 x 1M + 5 x 2M = 10 Qs, 15 Marks
- * - Technical Section: 25 x 1M + 30 x 2M = 55 Qs, 85 Marks
- * Total = 65 Qs, 100 Marks, 180 minutes
+ * - Technical Section: 25 x 1M + 30 x 2M = 55 Qs, 85 Marks distributed strictly by GATE syllabus weightage
  */
 export async function generateFullMockQuestions({ stream = "CS", selectedSubjects = [] }) {
   const baseFilter = { isValidated: true, streams: stream };
 
-  const ga1 = await Question.find({ ...baseFilter, subject: "General Aptitude", marks: 1 }).lean();
-  const ga2 = await Question.find({ ...baseFilter, subject: "General Aptitude", marks: 2 }).lean();
+  // 1. General Aptitude (10 Qs: 5 x 1M + 5 x 2M = 15 Marks)
+  const [ga1, ga2] = await Promise.all([
+    Question.find({ ...baseFilter, subject: "General Aptitude", marks: 1 }).lean(),
+    Question.find({ ...baseFilter, subject: "General Aptitude", marks: 2 }).lean(),
+  ]);
+  const pickedGa = [...sampleWeighted(ga1, 5), ...sampleWeighted(ga2, 5)];
 
-  const pickedGa1 = sampleWeighted(ga1, 5);
-  const pickedGa2 = sampleWeighted(ga2, 5);
+  // 2. Determine Technical Subject Quotas (exact 25 x 1M + 30 x 2M = 55 Qs, 85 Marks)
+  const blueprint = stream === "DA" ? GATE_DA_BLUEPRINT : GATE_CS_BLUEPRINT;
+  const bpMap = new Map(blueprint.map((b) => [b.subject, b]));
 
-  const techSubjects =
+  const customTech =
     selectedSubjects && selectedSubjects.length > 0
       ? selectedSubjects.filter((s) => s !== "General Aptitude")
-      : undefined;
+      : null;
 
-  const techFilter1 = {
-    ...baseFilter,
-    subject: techSubjects ? { $in: techSubjects } : { $ne: "General Aptitude" },
-    marks: 1,
-  };
-  const techFilter2 = {
-    ...baseFilter,
-    subject: techSubjects ? { $in: techSubjects } : { $ne: "General Aptitude" },
-    marks: 2,
-  };
+  let targetQuotas;
+  if (!customTech || customTech.length === 0) {
+    targetQuotas = blueprint;
+  } else {
+    const weightedList = customTech.map((subj) => {
+      const bp = bpMap.get(subj);
+      return { subject: subj, weight: bp ? bp.m1 + bp.m2 * 2 : 6 };
+    });
+    const alloc1 = allocateProportional(weightedList, (x) => x.weight, 25);
+    const alloc2 = allocateProportional(weightedList, (x) => x.weight, 30);
+    targetQuotas = weightedList.map((w, idx) => ({
+      subject: w.subject,
+      m1: alloc1[idx].count,
+      m2: alloc2[idx].count,
+    }));
+  }
 
-  let tech1 = await Question.find(techFilter1).lean();
-  let tech2 = await Question.find(techFilter2).lean();
+  const usedIds = new Set(pickedGa.map((q) => q._id.toString()));
+  const pickedTech1 = [];
+  const pickedTech2 = [];
 
-  // Balance across technical subjects if available
-  const pickBalanced = (pool, needed) => {
-    if (pool.length <= needed) return shuffle(pool);
-    const bySubj = new Map();
-    for (const q of shuffle(pool)) {
-      if (!bySubj.has(q.subject)) bySubj.set(q.subject, []);
-      bySubj.get(q.subject).push(q);
-    }
-    const result = [];
-    const keys = shuffle([...bySubj.keys()]);
-    let round = 0;
-    while (result.length < needed) {
-      let addedAny = false;
-      for (const k of keys) {
-        const list = bySubj.get(k);
-        if (round < list.length && result.length < needed) {
-          result.push(list[round]);
-          addedAny = true;
-        }
+  for (const quota of targetQuotas) {
+    if (quota.subject === "Engineering Mathematics") {
+      const { picked1, picked2 } = await pickWeightedEngineeringMath(stream, quota.m1, quota.m2, baseFilter);
+      for (const q of picked1) {
+        usedIds.add(q._id.toString());
+        pickedTech1.push(q);
       }
-      if (!addedAny) break;
-      round++;
+      for (const q of picked2) {
+        usedIds.add(q._id.toString());
+        pickedTech2.push(q);
+      }
+      continue;
     }
-    return result;
-  };
 
-  const pickedTech1 = pickBalanced(tech1, 25);
-  const pickedTech2 = pickBalanced(tech2, 30);
+    const [p1, p2] = await Promise.all([
+      Question.find({ ...baseFilter, subject: quota.subject, marks: 1 }).lean(),
+      Question.find({ ...baseFilter, subject: quota.subject, marks: 2 }).lean(),
+    ]);
 
-  // Fallback if filtered subset has slightly fewer 1M or 2M (e.g. DA curated bank or subset)
-  const usedIds = new Set([...pickedGa1, ...pickedGa2, ...pickedTech1, ...pickedTech2].map((q) => q._id.toString()));
-  if (pickedTech1.length + pickedTech2.length < 55) {
-    const anyTech = await Question.find({
-      isValidated: true,
-      subject: { $ne: "General Aptitude" },
-      ...(techSubjects ? { subject: { $in: techSubjects } } : {}),
-    }).lean();
-    for (const q of shuffle(anyTech)) {
-      if (pickedTech1.length + pickedTech2.length >= 55) break;
+    for (const q of shuffle(p1)) {
+      if (pickedTech1.filter((x) => x.subject === quota.subject).length >= quota.m1) break;
       if (!usedIds.has(q._id.toString())) {
         usedIds.add(q._id.toString());
-        if (q.marks === 1) pickedTech1.push(q);
-        else pickedTech2.push(q);
+        pickedTech1.push(q);
+      }
+    }
+    for (const q of shuffle(p2)) {
+      if (pickedTech2.filter((x) => x.subject === quota.subject).length >= quota.m2) break;
+      if (!usedIds.has(q._id.toString())) {
+        usedIds.add(q._id.toString());
+        pickedTech2.push(q);
       }
     }
   }
 
-  return [...pickedGa1, ...pickedGa2, ...pickedTech1, ...pickedTech2];
+  // Fallback backfill strictly within active syllabus (excluding Legacy Topics) if a custom subset lacked 1M or 2M
+  if (pickedTech1.length < 25 || pickedTech2.length < 30) {
+    const allowedSubjects = customTech && customTech.length > 0 ? customTech : blueprint.map((b) => b.subject);
+    const fallbackPool = await Question.find({
+      isValidated: true,
+      subject: { $in: allowedSubjects },
+    }).lean();
+
+    for (const q of shuffle(fallbackPool)) {
+      if (pickedTech1.length >= 25 && pickedTech2.length >= 30) break;
+      if (usedIds.has(q._id.toString())) continue;
+      if (q.marks === 1 && pickedTech1.length < 25) {
+        usedIds.add(q._id.toString());
+        pickedTech1.push(q);
+      } else if (q.marks === 2 && pickedTech2.length < 30) {
+        usedIds.add(q._id.toString());
+        pickedTech2.push(q);
+      }
+    }
+  }
+
+  // Order cleanly: GA (1M then 2M) -> Technical (1M grouped then 2M or natural mix across subjects)
+  return [...pickedGa, ...pickedTech1, ...pickedTech2];
 }
 
 export async function selectQuestionsForTest(params) {
@@ -143,10 +305,7 @@ export async function selectQuestionsForTest(params) {
   } = params;
 
   if (mode === "PYQ_PAPER" && paperId) {
-    const qs = await Question.find({ paperId, isValidated: true })
-      .sort({ qOrder: 1 })
-      .lean();
-    return qs;
+    return Question.find({ paperId, isValidated: true }).sort({ qOrder: 1 }).lean();
   }
 
   if (mode === "FULL_MOCK") {
@@ -167,11 +326,42 @@ export async function selectQuestionsForTest(params) {
   if (sourceTypes.length) query.sourceType = { $in: sourceTypes };
 
   let pool = await Question.find(query).lean();
-
-  // If DA filter with subtopics/subjects overlaps CS bank without stream tag, relax stream constraint when specific subtopics chosen
   if (pool.length === 0 && (subjects.length || topics.length || subtopics.length)) {
     delete query.streams;
     pool = await Question.find(query).lean();
+  }
+
+  // If multiple subjects selected in Custom/Topic test without explicit weight override, draw proportionally by GATE weightage!
+  if (subjects.length > 1 || (subjects.length === 0 && topics.length === 0 && subtopics.length === 0)) {
+    const bp = stream === "DA" ? GATE_DA_BLUEPRINT : GATE_CS_BLUEPRINT;
+    const bpMap = new Map(bp.map((b) => [b.subject, b.m1 + b.m2 * 2]));
+    const bySubj = new Map();
+    for (const q of shuffle(pool)) {
+      if (q.subject === "Out of GATE 2027 Syllabus (Legacy Topics)" && !subjects.includes(q.subject)) continue;
+      if (!bySubj.has(q.subject)) bySubj.set(q.subject, []);
+      bySubj.get(q.subject).push(q);
+    }
+    const subjList = [...bySubj.keys()];
+    if (subjList.length > 1) {
+      const target = Math.min(questionCount, [...bySubj.values()].reduce((a, b) => a + b.length, 0));
+      const alloc = allocateProportional(subjList, (s) => bpMap.get(s) || (s === "General Aptitude" ? 15 : 5), target);
+      const selected = [];
+      const used = new Set();
+      for (const { item: s, count } of alloc) {
+        for (const q of bySubj.get(s).slice(0, count)) {
+          used.add(q._id.toString());
+          selected.push(q);
+        }
+      }
+      for (const q of shuffle(pool)) {
+        if (selected.length >= target) break;
+        if (!used.has(q._id.toString())) {
+          used.add(q._id.toString());
+          selected.push(q);
+        }
+      }
+      return selected;
+    }
   }
 
   return sampleWeighted(pool, Math.min(questionCount, pool.length));

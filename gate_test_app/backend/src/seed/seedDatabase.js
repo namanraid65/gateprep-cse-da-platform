@@ -44,7 +44,21 @@ function inferDifficulty(q) {
 export async function ensureSeeded() {
   const existingCount = await Question.countDocuments();
   if (existingCount > 0) {
-    return { skipped: true, count: existingCount };
+    // Upsert any newly added curated CS/DA practice questions without overwriting user data
+    const existingUids = new Set(await Question.distinct("uid"));
+    const missingCurated = CURATED_QUESTIONS.filter((cq) => !existingUids.has(cq.uid)).map((cq, i) => ({
+      ...cq,
+      qOrder: i + 1,
+      isValidated: true,
+      validatedBy: "GATEPrep Subject Panel",
+      negativeMarks: computeNegativeMarks(cq.qtype, cq.marks),
+      natTolerance: 0.01,
+    }));
+    if (missingCurated.length > 0) {
+      await Question.insertMany(missingCurated, { ordered: false });
+      console.log(`[Seed] Added ${missingCurated.length} new curated CS/DA questions.`);
+    }
+    return { skipped: true, count: existingCount + missingCurated.length };
   }
 
   console.log(`[Seed] Reading PYQs from ${DATA_PATH}...`);

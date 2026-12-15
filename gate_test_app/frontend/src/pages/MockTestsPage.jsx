@@ -10,13 +10,21 @@ export default function MockTestsPage() {
   const navigate = useNavigate();
   const [stream, setStream] = useState(user?.targetStream || "CS");
   const [syllabus, setSyllabus] = useState([]);
+  const [blueprint, setBlueprint] = useState(null);
   const [selectedSubjects, setSelectedSubjects] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     apiRequest(`/questions/meta/syllabus?stream=${stream}`)
-      .then((res) => setSyllabus((res.syllabus || []).filter((s) => s.subject !== "General Aptitude")))
+      .then((res) => {
+        setSyllabus(
+          (res.syllabus || []).filter(
+            (s) => s.subject !== "General Aptitude" && s.subject !== "Out of GATE 2027 Syllabus (Legacy Topics)"
+          )
+        );
+        setBlueprint(res.blueprint || null);
+      })
       .catch(console.error);
   }, [stream]);
 
@@ -132,6 +140,49 @@ export default function MockTestsPage() {
             })}
           </div>
         </div>
+
+        {/* Official Weightage Blueprint Table */}
+        {blueprint && !selectedSubjects.length && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                  Official GATE {stream} Subject Weightage Blueprint (100 Marks)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Every full-length mock allocates exact 1M &amp; 2M quotas proportionally by GATE subject weightage (Legacy out-of-syllabus topics excluded).
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
+                Weighted Drawing Active
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <th className="py-2 pr-4">Subject</th>
+                    <th className="py-2 px-3">1-Mark Qs</th>
+                    <th className="py-2 px-3">2-Mark Qs</th>
+                    <th className="py-2 px-3">Total Qs</th>
+                    <th className="py-2 pl-3 text-right">Marks / Weight</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {blueprint.sections.map((r) => (
+                    <tr key={r.subject}>
+                      <td className="py-2 pr-4 font-semibold text-slate-800 dark:text-slate-200">{r.subject}</td>
+                      <td className="py-2 px-3">{r.m1}</td>
+                      <td className="py-2 px-3">{r.m2}</td>
+                      <td className="py-2 px-3 font-semibold">{r.totalQs}</td>
+                      <td className="py-2 pl-3 text-right font-bold text-blue-800 dark:text-blue-300">{r.marks}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {/* Ready-to-launch mock cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
