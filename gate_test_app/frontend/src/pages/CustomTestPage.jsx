@@ -9,7 +9,7 @@ export default function CustomTestPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  const [stream, setStream] = useState(user?.targetStream || "CS");
+  const stream = "CS";
   const [syllabus, setSyllabus] = useState([]);
   const [subjects, setSubjects] = useState([]);
   const [topics, setTopics] = useState([]);
@@ -108,23 +108,13 @@ export default function CustomTestPage() {
 
           {error && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>}
 
-          {/* Stream & Counts */}
+          {/* Counts & Config */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div>
-              <label className="block text-xs font-semibold mb-1">Stream</label>
-              <select
-                value={stream}
-                onChange={(e) => {
-                  setStream(e.target.value);
-                  setSubjects([]);
-                  setTopics([]);
-                  setSubtopics([]);
-                }}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
-              >
-                <option value="CS">GATE CS (Computer Science)</option>
-                <option value="DA">GATE DA (Data Science &amp; AI)</option>
-              </select>
+              <label className="block text-xs font-semibold mb-1">Exam Stream</label>
+              <div className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-xs font-bold">
+                GATE CSE (Computer Science)
+              </div>
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Number of Questions (1–100)</label>

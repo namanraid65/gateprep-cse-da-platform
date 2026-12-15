@@ -8,7 +8,7 @@ import { useAuth } from "../context/AuthContext";
 export default function PracticePage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const stream = user?.targetStream || "CS";
+  const stream = "CS";
 
   const [syllabus, setSyllabus] = useState([]);
   const [expanded, setExpanded] = useState({});

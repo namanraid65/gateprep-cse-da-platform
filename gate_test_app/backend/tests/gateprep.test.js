@@ -215,23 +215,23 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
       .post("/api/questions")
       .set("Authorization", `Bearer ${token}`)
       .send({
-        streams: ["DA"],
+        streams: ["CS"],
         sourceType: "AI_GENERATED",
-        subject: "Machine Learning",
-        topic: "Supervised Learning",
-        subtopic: "Gradient Descent",
+        subject: "Algorithms",
+        topic: "Dynamic Programming",
+        subtopic: "Optimal Substructure",
         difficulty: "Medium",
         qtype: "MCQ",
         marks: 1,
-        stemHtml: "<p>Which optimizer adapts per-parameter learning rates using first and second moments?</p>",
+        stemHtml: "<p>Which two properties characterize problems solvable via Dynamic Programming?</p>",
         options: {
-          A: { html: "Vanilla SGD" },
-          B: { html: "Adam" },
-          C: { html: "Perceptron" },
-          D: { html: "K-Means" },
+          A: { html: "Greedy choice and randomized partitioning" },
+          B: { html: "Optimal substructure and overlapping subproblems" },
+          C: { html: "NP-completeness and polynomial verification" },
+          D: { html: "Divide-and-conquer and disjoint subproblems" },
         },
         answerKey: "B",
-        explanationHtml: "<p>Adam maintains exponentially decaying averages of past gradients and squared gradients.</p>",
+        explanationHtml: "<p>Dynamic programming caches solutions to overlapping subproblems while building globally optimal answers from optimal subproblem solutions.</p>",
       });
     expect(createAi.status).toBe(201);
     expect(createAi.body.question.isValidated).toBe(false);

@@ -118,7 +118,7 @@ export default function DashboardPage() {
                 />
               </div>
               <p className="text-xs text-slate-500">
-                Active Bank: <strong>{kpis.totalBankQuestions || 0}</strong> verified CS &amp; DA questions.
+                Active Bank: <strong>{kpis.totalBankQuestions || 0}</strong> verified GATE CSE questions.
               </p>
               <div className="mt-4 grid grid-cols-2 gap-2">
                 <Link

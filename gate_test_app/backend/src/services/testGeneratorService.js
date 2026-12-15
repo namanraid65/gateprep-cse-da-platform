@@ -66,17 +66,17 @@ export const GA_SUBSECTION_QUOTAS = [
 ];
 
 export function getMockBlueprint(stream = "CS") {
-  const tech = stream === "DA" ? GATE_DA_BLUEPRINT : GATE_CS_BLUEPRINT;
+  const blueprint = GATE_CS_BLUEPRINT;
   const rows = [
     { subject: "General Aptitude", m1: 5, m2: 5, totalQs: 10, marks: 15 },
-    ...tech.map((r) => ({
+    ...blueprint.map((r) => ({
       ...r,
       totalQs: r.m1 + r.m2,
       marks: r.m1 + 2 * r.m2,
     })),
   ];
   return {
-    stream,
+    stream: "CS",
     totalQuestions: 65,
     totalMarks: 100,
     durationMinutes: 180,
@@ -88,7 +88,7 @@ export function getMockBlueprint(stream = "CS") {
       totalQs: g.m1 + g.m2,
       marks: g.m1 + 2 * g.m2,
     })),
-    emTopicWeights: EM_TOPIC_QUOTAS[stream] || EM_TOPIC_QUOTAS.CS,
+    emTopicWeights: EM_TOPIC_QUOTAS.CS,
   };
 }
 
@@ -256,7 +256,7 @@ export async function generateFullMockQuestions({ stream = "CS", selectedSubject
   const pickedGa = await pickWeightedGeneralAptitude(baseFilter);
 
   // 2. Determine Technical Subject Quotas (exact 25 x 1M + 30 x 2M = 55 Qs, 85 Marks)
-  const blueprint = stream === "DA" ? GATE_DA_BLUEPRINT : GATE_CS_BLUEPRINT;
+  const blueprint = GATE_CS_BLUEPRINT;
   const bpMap = new Map(blueprint.map((b) => [b.subject, b]));
 
   const customTech =
@@ -386,9 +386,9 @@ export async function selectQuestionsForTest(params) {
     pool = await Question.find(query).lean();
   }
 
-  // If multiple subjects selected in Custom/Topic test without explicit weight override, draw proportionally by GATE weightage!
+  // If multiple subjects selected in Custom/Topic test without explicit weight override, draw proportionally by GATE CS weightage!
   if (subjects.length > 1 || (subjects.length === 0 && topics.length === 0 && subtopics.length === 0)) {
-    const bp = stream === "DA" ? GATE_DA_BLUEPRINT : GATE_CS_BLUEPRINT;
+    const bp = GATE_CS_BLUEPRINT;
     const bpMap = new Map(bp.map((b) => [b.subject, b.m1 + b.m2 * 2]));
     const bySubj = new Map();
     for (const q of shuffle(pool)) {

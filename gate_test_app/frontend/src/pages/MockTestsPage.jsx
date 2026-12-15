@@ -8,7 +8,7 @@ import { useAuth } from "../context/AuthContext";
 export default function MockTestsPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [stream, setStream] = useState(user?.targetStream || "CS");
+  const stream = "CS";
   const [syllabus, setSyllabus] = useState([]);
   const [blueprint, setBlueprint] = useState(null);
   const [selectedSubjects, setSelectedSubjects] = useState([]);
@@ -60,30 +60,13 @@ export default function MockTestsPage() {
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-2 max-w-2xl">
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-800/70 text-xs font-semibold">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> Official IIT GATE Pattern Simulation
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> Official IIT GATE CSE Pattern Simulation
               </div>
-              <h2 className="text-2xl font-bold">Full-Length GATE {stream} Mock Examination</h2>
+              <h2 className="text-2xl font-bold">Full-Length GATE CSE Mock Examination</h2>
               <p className="text-sm text-slate-300">
                 10 General Aptitude questions (15 Marks) + 55 Technical questions (85 Marks) with strict server-side
                 180-minute deadline enforcement, official negative marking (-1/3 &amp; -2/3 on MCQs), and instant analytics.
               </p>
-            </div>
-            <div className="flex gap-2 bg-slate-800/80 p-1 rounded-lg">
-              {["CS", "DA"].map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => {
-                    setStream(st);
-                    setSelectedSubjects([]);
-                  }}
-                  className={`px-4 py-1.5 rounded-md text-xs font-bold transition ${
-                    stream === st ? "bg-blue-600 text-white" : "text-slate-300 hover:text-white"
-                  }`}
-                >
-                  GATE {st}
-                </button>
-              ))}
             </div>
           </div>
 

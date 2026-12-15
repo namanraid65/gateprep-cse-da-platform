@@ -16,21 +16,7 @@ dotenv.config();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_PATH = path.resolve(__dirname, "../../../data/questions_web.json");
 
-const DA_SHARED_SUBJECTS = new Set([
-  "General Aptitude",
-  "Databases",
-  "Programming and Data Structures",
-  "Algorithms",
-]);
-
-function inferStreams(q) {
-  if (DA_SHARED_SUBJECTS.has(q.subject)) return ["CS", "DA"];
-  if (
-    q.subject === "Engineering Mathematics" &&
-    ["Linear Algebra", "Calculus", "Probability and Statistics"].includes(q.topic)
-  ) {
-    return ["CS", "DA"];
-  }
+function inferStreams() {
   return ["CS"];
 }
 
@@ -44,7 +30,11 @@ function inferDifficulty(q) {
 export async function ensureSeeded() {
   const existingCount = await Question.countDocuments();
   if (existingCount > 0) {
-    // Upsert any newly added curated CS/DA practice questions without overwriting user data
+    // Remove legacy DA-only sample items so the bank remains pure GATE CSE
+    const delRes = await Question.deleteMany({ uid: { $regex: /^CURATED\|DA\|/ } });
+    if (delRes.deletedCount > 0) {
+      console.log(`[Seed] Removed ${delRes.deletedCount} non-CS sample items (keeping pure GATE CSE bank).`);
+    }
     const existingUids = new Set(await Question.distinct("uid"));
     const missingCurated = CURATED_QUESTIONS.filter((cq) => !existingUids.has(cq.uid)).map((cq, i) => ({
       ...cq,
@@ -56,9 +46,9 @@ export async function ensureSeeded() {
     }));
     if (missingCurated.length > 0) {
       await Question.insertMany(missingCurated, { ordered: false });
-      console.log(`[Seed] Added ${missingCurated.length} new curated CS/DA questions.`);
+      console.log(`[Seed] Added ${missingCurated.length} curated CS practice questions.`);
     }
-    return { skipped: true, count: existingCount + missingCurated.length };
+    return { skipped: true, count: await Question.countDocuments() };
   }
 
   console.log(`[Seed] Reading PYQs from ${DATA_PATH}...`);
@@ -75,7 +65,7 @@ export async function ensureSeeded() {
     }
     return {
       uid: q.uid,
-      streams: inferStreams(q),
+      streams: inferStreams(),
       sourceType: "PYQ",
       isValidated: true,
       validatedBy: "Official GATE Key & Audit",
@@ -120,7 +110,7 @@ export async function ensureSeeded() {
 
   await Question.insertMany([...pyqDocs, ...curatedDocs], { ordered: false });
   const totalInserted = await Question.countDocuments();
-  console.log(`[Seed] Inserted ${pyqDocs.length} PYQs + ${curatedDocs.length} curated CS/DA questions (total: ${totalInserted}).`);
+  console.log(`[Seed] Inserted ${pyqDocs.length} PYQs + ${curatedDocs.length} curated CS practice questions (total: ${totalInserted}).`);
 
   // Seed Demo User + 4 sample historical attempts so Dashboard/Analytics showcase live persisted data
   let demo = await User.findOne({ email: "demo@gateprep.in" });

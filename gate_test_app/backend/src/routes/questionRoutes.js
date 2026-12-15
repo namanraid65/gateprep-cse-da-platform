@@ -11,9 +11,8 @@ const router = express.Router();
 // Hierarchical Syllabus & PYQ Paper Metadata
 router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
   try {
-    const stream = req.query.stream === "DA" ? "DA" : req.query.stream === "CS" ? "CS" : null;
-    const matchStage = { isValidated: true };
-    if (stream) matchStage.streams = stream;
+    const stream = "CS";
+    const matchStage = { isValidated: true, streams: "CS" };
 
     const treeAgg = await Question.aggregate([
       { $match: matchStage },
@@ -59,8 +58,6 @@ router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
 
     const PREFERRED_ORDER = [
       "Engineering Mathematics",
-      "Artificial Intelligence",
-      "Machine Learning",
       "Digital Logic",
       "Computer Organization and Architecture",
       "Programming and Data Structures",

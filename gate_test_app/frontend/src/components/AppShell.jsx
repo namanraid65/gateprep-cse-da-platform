@@ -51,29 +51,15 @@ export default function AppShell({ children, title = "Dashboard" }) {
         </div>
         <div>
           <div className="font-bold text-slate-900 dark:text-white leading-tight tracking-tight">GATEPrep</div>
-          <div className="text-[11px] font-medium text-blue-700 dark:text-blue-400">GATE CS &amp; DA CBT Suite</div>
+          <div className="text-[11px] font-medium text-blue-700 dark:text-blue-400">GATE CSE CBT Suite</div>
         </div>
       </div>
 
-      {/* Stream selector */}
-      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
-        <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-400 mb-1.5">Active Target Stream</div>
-        <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
-          {["CS", "DA"].map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => updateStream(st)}
-              className={`py-1.5 text-xs font-semibold rounded-md transition ${
-                user?.targetStream === st
-                  ? "bg-blue-900 dark:bg-blue-600 text-white shadow-xs"
-                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700"
-              }`}
-            >
-              GATE {st}
-            </button>
-          ))}
-        </div>
+      <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+        <span className="uppercase tracking-wider font-semibold text-slate-400 text-[10px]">Target Exam</span>
+        <span className="px-2 py-0.5 rounded bg-blue-900 dark:bg-blue-700 text-white font-bold text-[11px]">
+          GATE CSE 2027
+        </span>
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1">

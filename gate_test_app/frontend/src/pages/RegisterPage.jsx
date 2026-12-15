@@ -36,7 +36,7 @@ export default function RegisterPage() {
           </div>
           <div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-white">Create GATEPrep Account</h1>
-            <p className="text-xs text-slate-500">Track progress across CS &amp; DA exams</p>
+            <p className="text-xs text-slate-500">Track progress across GATE CSE exams</p>
           </div>
         </div>
 
@@ -80,28 +80,6 @@ export default function RegisterPage() {
               onChange={(e) => setPassword(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm outline-none focus:ring-2 focus:ring-blue-600"
             />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold mb-1">Primary GATE Stream</label>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { id: "CS", label: "GATE CS" },
-                { id: "DA", label: "GATE DA" },
-              ].map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setTargetStream(s.id)}
-                  className={`py-2 rounded-lg text-xs font-semibold border transition ${
-                    targetStream === s.id
-                      ? "bg-blue-900 text-white border-blue-900"
-                      : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700"
-                  }`}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
           </div>
           <button
             type="submit"
