@@ -290,8 +290,10 @@ export default function QuestionBankPage() {
               {q.stemImg && <img src={resolveAssetUrl(q.stemImg)} alt="Diagram" className="max-h-56 bg-white p-1.5 rounded border" />}
 
               {showAnswers[q._id] && (
-                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 text-xs space-y-1">
-                  <div className="font-bold text-emerald-700 dark:text-emerald-400">Answer: {q.answerKey}</div>
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-[13.5px] space-y-2">
+                  <div className="font-bold text-emerald-700 dark:text-emerald-400 text-xs uppercase tracking-wide">
+                    Official Answer: {q.answerKey}
+                  </div>
                   <RichContent html={q.explanationHtml} />
                 </div>
               )}

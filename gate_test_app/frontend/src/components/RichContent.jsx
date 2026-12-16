@@ -21,6 +21,14 @@ export function renderRichHtmlWithKatex(rawHtml) {
   if (!rawHtml) return "";
   let html = String(rawHtml).replace(/src=["']assets\//g, `src="${ASSET_ORIGIN}/assets/`);
 
+  // Temporarily protect <pre> and <code> blocks from KaTeX delimiter parsing
+  const codePlaceholders = [];
+  html = html.replace(/<(pre|code)\b[^>]*>[\s\S]*?<\/\1>/gi, (match) => {
+    const token = `__GATE_CODE_BLOCK_${codePlaceholders.length}__`;
+    codePlaceholders.push(match);
+    return token;
+  });
+
   // Replace display math $$...$$
   html = html.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => {
     try {
@@ -33,9 +41,8 @@ export function renderRichHtmlWithKatex(rawHtml) {
     }
   });
 
-  // Replace inline math $...$ (avoid matching inside HTML attributes or lone currency)
-  html = html.replace(/(^|[^\\])\$([^$\n<]{1,200}?)\$/g, (full, prefix, expr) => {
-    // Keep literal binary operator $ in GATE questions if single token or code-like
+  // Replace inline math $...$ (supports escaped \$ inside expressions like $\$$)
+  html = html.replace(/(^|[^\\])\$((?:\\.|[^$\\<\n]){1,400}?)\$/g, (full, prefix, expr) => {
     if (/^\s*$/.test(expr)) return full;
     try {
       return `${prefix}${katex.renderToString(expr.trim(), {
@@ -46,6 +53,11 @@ export function renderRichHtmlWithKatex(rawHtml) {
       return full;
     }
   });
+
+  // Restore protected code blocks
+  if (codePlaceholders.length > 0) {
+    html = html.replace(/__GATE_CODE_BLOCK_(\d+)__/g, (_, idx) => codePlaceholders[Number(idx)] ?? "");
+  }
 
   return html;
 }

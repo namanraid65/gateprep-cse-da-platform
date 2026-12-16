@@ -290,8 +290,10 @@ export default function ResultReviewPage() {
                     <div>Official Key: <strong className="font-mono text-emerald-700 dark:text-emerald-400">{rv?.correctAnswerDisplay}</strong></div>
                   </div>
 
-                  <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
-                    <div className="font-bold text-blue-900 dark:text-blue-300 uppercase text-[11px]">Step-by-Step Explanation</div>
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-[13.5px] space-y-2.5">
+                    <div className="font-bold text-blue-900 dark:text-blue-300 uppercase text-xs tracking-wide">
+                      Detailed Step-by-Step Solution
+                    </div>
                     <RichContent html={q?.explanationHtml} />
                   </div>
                 </div>

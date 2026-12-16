@@ -48,6 +48,36 @@ export async function ensureSeeded() {
       await Question.insertMany(missingCurated, { ordered: false });
       console.log(`[Seed] Added ${missingCurated.length} curated CS practice questions.`);
     }
+
+    // Sync upgraded detailed explanations into existing DB documents when needed
+    const staleCount = await Question.countDocuments({
+      sourceType: { $in: ["PYQ", "MANUAL_VERIFIED"] },
+      explanationHtml: { $not: /exp-detailed/ },
+    });
+    if (staleCount > 0) {
+      const raw = JSON.parse(fs.readFileSync(DATA_PATH, "utf-8"));
+      const ops = [
+        ...raw.questions
+          .filter((q) => q.explanation_html && q.explanation_html.includes("exp-detailed"))
+          .map((q) => ({
+            updateOne: {
+              filter: { uid: q.uid },
+              update: { $set: { explanationHtml: q.explanation_html } },
+            },
+          })),
+        ...CURATED_QUESTIONS.map((cq) => ({
+          updateOne: {
+            filter: { uid: cq.uid },
+            update: { $set: { explanationHtml: cq.explanationHtml } },
+          },
+        })),
+      ];
+      if (ops.length > 0) {
+        const bulkRes = await Question.bulkWrite(ops, { ordered: false });
+        console.log(`[Seed] Synced ${bulkRes.modifiedCount} detailed explanations.`);
+      }
+    }
+
     return { skipped: true, count: await Question.countDocuments() };
   }
 

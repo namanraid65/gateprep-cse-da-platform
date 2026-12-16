@@ -70,8 +70,10 @@ export default function BookmarksPage() {
                 {q.stemImg && <img src={resolveAssetUrl(q.stemImg)} alt="Diagram" className="max-h-64 bg-white p-2 rounded border" />}
 
                 {revealed[q._id] && (
-                  <div className="p-3.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-xs space-y-1.5">
-                    <div className="font-bold text-emerald-800 dark:text-emerald-300">Official Answer: {q.answerKey}</div>
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-[13.5px] space-y-2">
+                    <div className="font-bold text-emerald-700 dark:text-emerald-400 text-xs uppercase tracking-wide">
+                      Official Answer: {q.answerKey}
+                    </div>
                     <RichContent html={q.explanationHtml} />
                   </div>
                 )}

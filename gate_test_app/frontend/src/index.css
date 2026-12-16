@@ -14,6 +14,103 @@
   line-height: 1.65;
 }
 
+.gate-content ul,
+.gate-content ol {
+  margin: 0.4rem 0 0.65rem 1.35rem;
+  padding-left: 0.25rem;
+}
+
+.gate-content ul {
+  list-style-type: disc;
+}
+
+.gate-content ol {
+  list-style-type: decimal;
+}
+
+.gate-content li {
+  margin-bottom: 0.35rem;
+  line-height: 1.6;
+}
+
+.gate-content code {
+  background: #e2e8f0;
+  color: #0f172a;
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85em;
+}
+
+.dark .gate-content code {
+  background: #1e293b;
+  color: #e2e8f0;
+}
+
+.gate-content pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+/* Detailed GATE Solution Layout */
+.gate-content .exp-detailed {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.gate-content .exp-section {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.55rem;
+  padding: 0.75rem 0.95rem;
+}
+
+.dark .gate-content .exp-section {
+  background: rgba(15, 23, 42, 0.7);
+  border-color: #334155;
+}
+
+.gate-content .exp-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #1d4ed8;
+  margin-bottom: 0.45rem;
+}
+
+.dark .gate-content .exp-label {
+  color: #60a5fa;
+}
+
+.gate-content .exp-steps,
+.gate-content .exp-options {
+  margin: 0.25rem 0 0 1.25rem;
+}
+
+.gate-content .exp-steps li,
+.gate-content .exp-options li {
+  margin-bottom: 0.45rem;
+  line-height: 1.65;
+}
+
+.gate-content .exp-conclusion {
+  background: #ecfdf5;
+  border: 1px solid #86efac;
+  color: #065f46;
+  border-radius: 0.55rem;
+  padding: 0.65rem 0.95rem;
+  line-height: 1.6;
+}
+
+.dark .gate-content .exp-conclusion {
+  background: rgba(6, 78, 59, 0.35);
+  border-color: #059669;
+  color: #a7f3d0;
+}
+
 .gate-content pre {
   background: #0f172a;
   color: #e2e8f0;
