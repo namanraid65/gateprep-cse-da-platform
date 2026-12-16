@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { GraduationCap, UserPlus } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import GoogleSignInButton from "../components/GoogleSignInButton";
 
 export default function RegisterPage() {
   const { register } = useAuth();
@@ -90,6 +91,19 @@ export default function RegisterPage() {
             {busy ? "Creating account..." : "Create Account"}
           </button>
         </form>
+
+        <div className="my-4 flex items-center gap-3 text-[11px] uppercase tracking-wider text-slate-400">
+          <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+          <span>or</span>
+          <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+        </div>
+
+        <GoogleSignInButton
+          targetStream={targetStream}
+          disabled={busy}
+          onSuccess={() => navigate("/dashboard")}
+          onError={setError}
+        />
 
         <p className="mt-5 text-center text-xs text-slate-500">
           Already registered?{" "}

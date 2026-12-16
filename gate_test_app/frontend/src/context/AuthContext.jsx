@@ -43,6 +43,16 @@ export function AuthProvider({ children }) {
     return data.user;
   };
 
+  const loginWithGoogle = async (credential, targetStream = "CS") => {
+    const data = await apiRequest("/auth/google", {
+      method: "POST",
+      body: { credential, targetStream },
+    });
+    setStoredToken(data.token);
+    setUser(data.user);
+    return data.user;
+  };
+
   const updateStream = async (targetStream) => {
     const data = await apiRequest("/auth/profile", { method: "PATCH", body: { targetStream } });
     setUser(data.user);
@@ -57,7 +67,7 @@ export function AuthProvider({ children }) {
   const refreshUser = loadUser;
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, updateStream, refreshUser }}>
+    <AuthContext.Provider value={{ user, loading, login, register, loginWithGoogle, logout, updateStream, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

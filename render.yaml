@@ -15,3 +15,5 @@ services:
         generateValue: true
       - key: MONGODB_URI
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false

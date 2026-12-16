@@ -83,9 +83,19 @@ export default function AppShell({ children, title = "Dashboard" }) {
       </nav>
 
       <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span className="truncate font-medium text-slate-800 dark:text-slate-200">{user?.name}</span>
-          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold">
+        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-2 min-w-0">
+            {user?.avatarUrl && (
+              <img
+                src={user.avatarUrl}
+                alt={user?.name || "Profile"}
+                referrerPolicy="no-referrer"
+                className="w-6 h-6 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+            )}
+            <span className="truncate font-medium text-slate-800 dark:text-slate-200">{user?.name}</span>
+          </div>
+          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold shrink-0">
             {user?.targetStream || "CS"}
           </span>
         </div>

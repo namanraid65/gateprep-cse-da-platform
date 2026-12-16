@@ -7,6 +7,7 @@ import { Question } from "../src/models/Question.js";
 import { TestAttempt } from "../src/models/TestAttempt.js";
 import { gradeItem } from "../src/services/gradingService.js";
 import { computeNegativeMarks } from "../src/services/testGeneratorService.js";
+import { setGoogleTokenVerifier } from "../src/routes/authRoutes.js";
 
 let mongod;
 let app;
@@ -287,5 +288,89 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
       .send({ order: 1, status: "ANSWERED", selectedOption: "C" });
     expect(lateSave.status).toBe(409);
     expect(lateSave.body.locked).toBe(true);
+  });
+});
+
+describe("Google / Gmail Sign-In Authentication", () => {
+  it("reports config, validates Google ID tokens, creates/links users, and blocks password login for Google-only accounts", async () => {
+    const prevClientId = process.env.GOOGLE_CLIENT_ID;
+    try {
+      delete process.env.GOOGLE_CLIENT_ID;
+      const cfgOff = await request(app).get("/api/auth/google/config");
+      expect(cfgOff.status).toBe(200);
+      expect(cfgOff.body.enabled).toBe(false);
+
+      const unconfigured = await request(app)
+        .post("/api/auth/google")
+        .send({ credential: "dummy.google.token.payload" });
+      expect(unconfigured.status).toBe(503);
+
+      process.env.GOOGLE_CLIENT_ID = "test-client-id.apps.googleusercontent.com";
+      const cfgOn = await request(app).get("/api/auth/google/config");
+      expect(cfgOn.status).toBe(200);
+      expect(cfgOn.body.enabled).toBe(true);
+      expect(cfgOn.body.clientId).toBe("test-client-id.apps.googleusercontent.com");
+
+      // 1. Unverified Google email must be rejected
+      setGoogleTokenVerifier(async () => ({
+        sub: "google-sub-unverified",
+        email: "unverified@gmail.com",
+        email_verified: false,
+        name: "Unverified User",
+      }));
+      const badVerified = await request(app)
+        .post("/api/auth/google")
+        .send({ credential: "fake.jwt.credential.unverified" });
+      expect(badVerified.status).toBe(401);
+
+      // 2. Valid Google user creates account & issues usable JWT
+      setGoogleTokenVerifier(async () => ({
+        sub: "google-sub-12345",
+        email: "aspirant@gmail.com",
+        email_verified: true,
+        name: "GATE Aspirant",
+        picture: "https://example.com/avatar.png",
+      }));
+      const gRes = await request(app)
+        .post("/api/auth/google")
+        .send({ credential: "fake.jwt.credential.valid", targetStream: "CS" });
+      expect(gRes.status).toBe(200);
+      expect(gRes.body.token).toBeTruthy();
+      expect(gRes.body.user.email).toBe("aspirant@gmail.com");
+      expect(gRes.body.user.authProvider).toBe("google");
+      expect(gRes.body.user.avatarUrl).toBe("https://example.com/avatar.png");
+
+      const meRes = await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", `Bearer ${gRes.body.token}`);
+      expect(meRes.status).toBe(200);
+      expect(meRes.body.user.email).toBe("aspirant@gmail.com");
+
+      // 3. Password login on Google-only account returns clean guidance instead of 500
+      const pwRes = await request(app)
+        .post("/api/auth/login")
+        .send({ email: "aspirant@gmail.com", password: "any-password" });
+      expect(pwRes.status).toBe(401);
+      expect(pwRes.body.error).toMatch(/Google Sign-In/i);
+
+      // 4. Signing in with Google matching an existing local email links googleId without duplicating
+      setGoogleTokenVerifier(async () => ({
+        sub: "google-sub-linked-local",
+        email: "student@test.com",
+        email_verified: true,
+        name: "Test Student",
+        picture: "https://example.com/linked.png",
+      }));
+      const linkRes = await request(app)
+        .post("/api/auth/google")
+        .send({ credential: "fake.jwt.credential.link" });
+      expect(linkRes.status).toBe(200);
+      expect(linkRes.body.user.email).toBe("student@test.com");
+      expect(linkRes.body.user.avatarUrl).toBe("https://example.com/linked.png");
+    } finally {
+      setGoogleTokenVerifier(null);
+      if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+      else process.env.GOOGLE_CLIENT_ID = prevClientId;
+    }
   });
 });
