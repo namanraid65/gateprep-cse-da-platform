@@ -51,13 +51,13 @@ export default function AnalyticsPage() {
 
         {/* Score Progression & Accuracy Trends */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
             <div className="flex items-center gap-2 mb-4">
               <TrendingUp className="w-4 h-4 text-blue-700" />
               <h2 className="font-bold text-sm">Score &amp; Accuracy Progression Over Time</h2>
             </div>
             {data?.progression?.length ? (
-              <div className="h-64">
+              <div className="h-64 min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={data.progression}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -65,8 +65,8 @@ export default function AnalyticsPage() {
                     <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
                     <Tooltip />
                     <Legend />
-                    <Line type="monotone" dataKey="scorePct" name="Score %" stroke="#1e3a8a" strokeWidth={2.5} />
-                    <Line type="monotone" dataKey="accuracy" name="Accuracy %" stroke="#059669" strokeWidth={2.5} />
+                    <Line type="monotone" dataKey="scorePct" name="Score %" stroke="#1e3a8a" strokeWidth={2.5} isAnimationActive={false} />
+                    <Line type="monotone" dataKey="accuracy" name="Accuracy %" stroke="#059669" strokeWidth={2.5} isAnimationActive={false} />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
@@ -75,20 +75,20 @@ export default function AnalyticsPage() {
             )}
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
             <div className="flex items-center gap-2 mb-4">
               <Clock className="w-4 h-4 text-indigo-600" />
               <h2 className="font-bold text-sm">Avg Seconds Spent per Question by Test</h2>
             </div>
             {data?.progression?.length ? (
-              <div className="h-64">
+              <div className="h-64 min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={data.progression}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                     <XAxis dataKey="date" tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} />
                     <Tooltip />
-                    <Bar dataKey="avgTimePerQ" name="Avg Sec / Q" fill="#4f46e5" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="avgTimePerQ" name="Avg Sec / Q" fill="#4f46e5" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -100,9 +100,9 @@ export default function AnalyticsPage() {
 
         {/* Mock Comparison */}
         {data?.mockComparison?.length > 0 && (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
             <h2 className="font-bold text-sm mb-4">Full Mock &amp; PYQ Paper Score Comparison</h2>
-            <div className="h-60">
+            <div className="h-60 min-w-0">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={data.mockComparison}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -110,8 +110,8 @@ export default function AnalyticsPage() {
                   <YAxis tick={{ fontSize: 11 }} />
                   <Tooltip />
                   <Legend />
-                  <Bar dataKey="marks" name="Marks Obtained" fill="#1e3a8a" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="negativeMarks" name="Negative Marks Lost" fill="#e11d48" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="marks" name="Marks Obtained" fill="#1e3a8a" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="negativeMarks" name="Negative Marks Lost" fill="#e11d48" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

@@ -17,6 +17,15 @@ export function resolveAssetUrl(pathStr) {
   return `${ASSET_ORIGIN}/assets/${pathStr.replace(/^\/+/, "")}`;
 }
 
+function decodeMathEntities(expr) {
+  return String(expr)
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;|&#x0*27;/gi, "'");
+}
+
 export function renderRichHtmlWithKatex(rawHtml) {
   if (!rawHtml) return "";
   let html = String(rawHtml).replace(/src=["']assets\//g, `src="${ASSET_ORIGIN}/assets/`);
@@ -31,8 +40,9 @@ export function renderRichHtmlWithKatex(rawHtml) {
 
   // Replace display math $$...$$
   html = html.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => {
+    const cleanExpr = decodeMathEntities(expr).trim();
     try {
-      return `<div class="my-2 overflow-x-auto">${katex.renderToString(expr.trim(), {
+      return `<div class="my-2 overflow-x-auto">${katex.renderToString(cleanExpr, {
         displayMode: true,
         throwOnError: false,
       })}</div>`;
@@ -44,8 +54,9 @@ export function renderRichHtmlWithKatex(rawHtml) {
   // Replace inline math $...$ (supports escaped \$ inside expressions like $\$$)
   html = html.replace(/(^|[^\\])\$((?:\\.|[^$\\<\n]){1,400}?)\$/g, (full, prefix, expr) => {
     if (/^\s*$/.test(expr)) return full;
+    const cleanExpr = decodeMathEntities(expr).trim();
     try {
-      return `${prefix}${katex.renderToString(expr.trim(), {
+      return `${prefix}${katex.renderToString(cleanExpr, {
         displayMode: false,
         throwOnError: false,
       })}`;

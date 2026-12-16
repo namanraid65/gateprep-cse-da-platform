@@ -75,7 +75,7 @@ export default function DashboardPage() {
 
         {/* Preparation Progress + Quick Launch */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <div className="lg:col-span-2 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h2 className="font-bold text-slate-900 dark:text-white">Subject-Wise Accuracy (%)</h2>
@@ -86,14 +86,14 @@ export default function DashboardPage() {
               </Link>
             </div>
             {data?.subjectPerformance?.length ? (
-              <div className="h-64">
+              <div className="h-64 min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.subjectPerformance} margin={{ top: 5, right: 16, left: -10, bottom: 25 }}>
+                  <BarChart data={data.subjectPerformance} margin={{ top: 5, right: 16, left: 22, bottom: 32 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                    <XAxis dataKey="subject" tick={{ fontSize: 10 }} angle={-18} textAnchor="end" interval={0} height={50} />
+                    <XAxis dataKey="subject" tick={{ fontSize: 10 }} angle={-18} textAnchor="end" interval={0} height={56} />
                     <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
                     <Tooltip />
-                    <Bar dataKey="accuracy" name="Accuracy %" fill="#1e3a8a" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="accuracy" name="Accuracy %" fill="#1e3a8a" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>

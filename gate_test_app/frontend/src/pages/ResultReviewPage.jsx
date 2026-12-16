@@ -29,6 +29,7 @@ export default function ResultReviewPage() {
   const { attemptId } = useParams();
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState("ALL");
+  const [visibleCount, setVisibleCount] = useState(15);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -134,27 +135,36 @@ export default function ResultReviewPage() {
 
         {/* Subject & Status Charts */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <div className="lg:col-span-2 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
             <h3 className="font-bold text-sm mb-3">Topic-Wise Marks &amp; Accuracy</h3>
-            <div className="h-64">
+            <div className="h-64 min-w-0">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={sm.topicStats || []} margin={{ top: 5, right: 16, left: -10, bottom: 25 }}>
+                <BarChart data={sm.topicStats || []} margin={{ top: 5, right: 16, left: 16, bottom: 28 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="topic" tick={{ fontSize: 10 }} angle={-15} textAnchor="end" interval={0} height={52} />
+                  <XAxis dataKey="topic" tick={{ fontSize: 10 }} angle={-15} textAnchor="end" interval={0} height={54} />
                   <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
                   <Tooltip />
-                  <Bar dataKey="accuracy" name="Accuracy %" fill="#1d4ed8" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="accuracy" name="Accuracy %" fill="#1d4ed8" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col items-center justify-center">
+          <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col items-center justify-center">
             <h3 className="font-bold text-sm mb-2 self-start">Response Distribution</h3>
-            <div className="h-52 w-full">
+            <div className="h-52 w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={45} outerRadius={78}>
+                  <Pie
+                    data={pieData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={45}
+                    outerRadius={78}
+                    isAnimationActive={false}
+                  >
                     {pieData.map((entry) => (
                       <Cell key={entry.name} fill={entry.color} />
                     ))}
@@ -189,7 +199,7 @@ export default function ResultReviewPage() {
                 <button
                   key={f.id}
                   type="button"
-                  onClick={() => setFilter(f.id)}
+                  onClick={() => { setFilter(f.id); setVisibleCount(15); }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                     filter === f.id
                       ? "bg-blue-900 text-white"
@@ -203,7 +213,7 @@ export default function ResultReviewPage() {
           </div>
 
           <div className="space-y-6">
-            {filteredItems.map((it) => {
+            {filteredItems.slice(0, visibleCount).map((it) => {
               const q = it.question;
               const rv = it.review;
               const statusIcon = rv?.isCorrect ? (
@@ -300,6 +310,25 @@ export default function ResultReviewPage() {
               );
             })}
           </div>
+
+          {visibleCount < filteredItems.length && (
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + 15)}
+                className="px-4 py-2 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold"
+              >
+                Show Next {Math.min(15, filteredItems.length - visibleCount)} Solutions ({visibleCount} / {filteredItems.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleCount(filteredItems.length)}
+                className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Show All ({filteredItems.length})
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </AppShell>
