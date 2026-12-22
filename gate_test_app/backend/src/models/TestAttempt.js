@@ -51,7 +51,7 @@ const testAttemptSchema = new mongoose.Schema(
     title: { type: String, required: true },
     mode: {
       type: String,
-      enum: ["TOPIC", "SUBJECT", "FULL_MOCK", "PYQ_PAPER", "CUSTOM"],
+      enum: ["TOPIC", "SUBJECT", "FULL_MOCK", "PYQ_PAPER", "CUSTOM", "ADAPTIVE"],
       required: true,
       index: true,
     },

@@ -374,3 +374,78 @@ describe("Google / Gmail Sign-In Authentication", () => {
     }
   });
 });
+
+describe("AI/ML Adaptive Engine, RAG Tutor, Study Planner & Graceful Fallback", () => {
+  it("supports ML prediction, Adaptive Test start, RAG Tutor persistence, Spaced-Repetition Study Plan, and Semantic Recommendations even if FastAPI is offline", async () => {
+    const prevMlUrl = process.env.ML_SERVICE_URL;
+    process.env.ML_SERVICE_URL = "http://127.0.0.1:59999"; // Force unreachable ML port to verify graceful degradation
+    try {
+      // 1. ML Predict
+      const predRes = await request(app)
+        .post("/api/ai/predict")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ subject: "Algorithms", topic: "Sorting", difficulty: "Easy", qtype: "MCQ", marks: 1 });
+      expect(predRes.status).toBe(200);
+      expect(predRes.body.prediction.predicted_success_prob).toBeGreaterThan(0);
+      expect(predRes.body.prediction.predicted_success_prob).toBeLessThanOrEqual(1);
+
+      // 2. Adaptive Preview + Adaptive CBT Test Start
+      const prevRes = await request(app)
+        .post("/api/ai/adaptive-preview")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ count: 4 });
+      expect(prevRes.status).toBe(200);
+      expect(prevRes.body.preview.length).toBeGreaterThan(0);
+
+      const startAdaptive = await request(app)
+        .post("/api/tests/start")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ mode: "ADAPTIVE", questionCount: 4, durationMinutes: 25 });
+      expect(startAdaptive.status).toBe(201);
+      expect(startAdaptive.body.questionCount).toBeGreaterThan(0);
+
+      // 3. AI GATE Tutor + History
+      const tutorRes = await request(app)
+        .post("/api/ai/tutor/ask")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ question: "Worst case complexity of QuickSort and BCNF rule", subject: "Algorithms" });
+      expect(tutorRes.status).toBe(200);
+      expect(tutorRes.body.interactionId).toBeTruthy();
+      expect(tutorRes.body.answer.length).toBeGreaterThan(20);
+
+      const histRes = await request(app)
+        .get("/api/ai/tutor/history")
+        .set("Authorization", `Bearer ${token}`);
+      expect(histRes.status).toBe(200);
+      expect(histRes.body.history.length).toBeGreaterThanOrEqual(1);
+
+      // 4. Personalized Study Plan + Task Toggle
+      const planGen = await request(app)
+        .post("/api/ai/study-plan/generate")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ days: 7, dailyMinutes: 60 });
+      expect(planGen.status).toBe(201);
+      const plan = planGen.body.plan;
+      expect(plan.tasks.length).toBeGreaterThanOrEqual(7);
+
+      const firstTask = plan.tasks[0];
+      const toggleRes = await request(app)
+        .patch(`/api/ai/study-plan/${plan._id}/task/${firstTask.taskId}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ completed: true });
+      expect(toggleRes.status).toBe(200);
+      expect(toggleRes.body.plan.tasks[0].completed).toBe(true);
+
+      // 5. Semantic Question Recommendation Search
+      const searchRes = await request(app)
+        .post("/api/ai/recommendations/search")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ query: "QuickSort BCNF" });
+      expect(searchRes.status).toBe(200);
+      expect(Array.isArray(searchRes.body.results)).toBe(true);
+    } finally {
+      if (prevMlUrl === undefined) delete process.env.ML_SERVICE_URL;
+      else process.env.ML_SERVICE_URL = prevMlUrl;
+    }
+  });
+});

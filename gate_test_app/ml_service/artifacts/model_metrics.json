@@ -1,0 +1,82 @@
+{
+  "trained_at": "2026-12-22T05:56:06.890864+00:00",
+  "dataset": {
+    "total_samples": 5000,
+    "synthetic_samples": 5000,
+    "real_attempt_samples": 0,
+    "train_samples": 4000,
+    "test_samples": 1000,
+    "positive_rate": 0.6586
+  },
+  "features": [
+    "prev_accuracy",
+    "topic_accuracy",
+    "avg_response_time",
+    "difficulty_code",
+    "num_attempts",
+    "recent_accuracy_trend",
+    "qtype_code",
+    "marks"
+  ],
+  "recommended_model": "logistic_regression",
+  "models": {
+    "logistic_regression": {
+      "model": "Logistic Regression (Baseline)",
+      "accuracy": 0.732,
+      "precision": 0.7562,
+      "recall": 0.8756,
+      "f1_score": 0.8115,
+      "roc_auc": 0.7607,
+      "brier_score": 0.1828,
+      "confusion_matrix": [
+        [
+          155,
+          186
+        ],
+        [
+          82,
+          577
+        ]
+      ],
+      "coefficients": {
+        "prev_accuracy": 0.4146,
+        "topic_accuracy": 0.5531,
+        "avg_response_time": -0.0808,
+        "difficulty_code": -0.5972,
+        "num_attempts": 0.1051,
+        "recent_accuracy_trend": 0.145,
+        "qtype_code": -0.1336,
+        "marks": -0.0349
+      }
+    },
+    "random_forest": {
+      "model": "Random Forest Classifier",
+      "accuracy": 0.716,
+      "precision": 0.7438,
+      "recall": 0.868,
+      "f1_score": 0.8011,
+      "roc_auc": 0.7496,
+      "brier_score": 0.1867,
+      "confusion_matrix": [
+        [
+          144,
+          197
+        ],
+        [
+          87,
+          572
+        ]
+      ],
+      "feature_importances": {
+        "prev_accuracy": 0.2278,
+        "topic_accuracy": 0.2628,
+        "avg_response_time": 0.1802,
+        "difficulty_code": 0.0911,
+        "num_attempts": 0.0878,
+        "recent_accuracy_trend": 0.1101,
+        "qtype_code": 0.024,
+        "marks": 0.0161
+      }
+    }
+  }
+}

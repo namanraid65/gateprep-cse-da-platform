@@ -9,6 +9,11 @@ import {
   ArrowRight,
   Play,
   BookOpen,
+  BrainCircuit,
+  Bot,
+  CalendarCheck2,
+  Search,
+  Sparkles,
 } from "lucide-react";
 import {
   BarChart,
@@ -27,13 +32,36 @@ export default function DashboardPage() {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [recs, setRecs] = useState([]);
+  const [recQuery, setRecQuery] = useState("");
+  const [recLoading, setRecLoading] = useState(false);
 
   useEffect(() => {
     apiRequest("/analytics/overview")
       .then(setData)
       .catch(console.error)
       .finally(() => setLoading(false));
+    apiRequest("/ai/recommendations")
+      .then((r) => setRecs(r.recommendations || []))
+      .catch(() => {});
   }, []);
+
+  const handleSemanticSearch = async (e) => {
+    e.preventDefault();
+    if (!recQuery.trim()) return;
+    setRecLoading(true);
+    try {
+      const res = await apiRequest("/ai/recommendations/search", {
+        method: "POST",
+        body: { query: recQuery.trim(), topK: 6 },
+      });
+      setRecs(res.results || []);
+    } catch {
+      // keep existing
+    } finally {
+      setRecLoading(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -161,6 +189,96 @@ export default function DashboardPage() {
               )}
             </div>
           </div>
+        </div>
+
+        {/* AI/ML Flagship Hub */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Link
+            to="/adaptive-test"
+            className="p-4 rounded-xl bg-gradient-to-br from-indigo-900 to-blue-900 text-white hover:opacity-95 transition flex items-start gap-3 shadow-xs"
+          >
+            <BrainCircuit className="w-6 h-6 text-emerald-300 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold text-sm">Adaptive ML Test</div>
+              <div className="text-[11px] text-blue-100 mt-0.5">
+                Scikit-Learn Random Forest + LR predicts your success probability &amp; targets weak topics.
+              </div>
+            </div>
+          </Link>
+          <Link
+            to="/ai-tutor"
+            className="p-4 rounded-xl bg-gradient-to-br from-slate-900 to-indigo-950 text-white hover:opacity-95 transition flex items-start gap-3 shadow-xs"
+          >
+            <Bot className="w-6 h-6 text-sky-300 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold text-sm">AI GATE Tutor (RAG)</div>
+              <div className="text-[11px] text-slate-200 mt-0.5">
+                Semantic search across 1,992 PYQs + notes with step-by-step doubt explanations.
+              </div>
+            </div>
+          </Link>
+          <Link
+            to="/study-planner"
+            className="p-4 rounded-xl bg-gradient-to-br from-emerald-800 to-teal-900 text-white hover:opacity-95 transition flex items-start gap-3 shadow-xs"
+          >
+            <CalendarCheck2 className="w-6 h-6 text-amber-300 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold text-sm">Spaced-Repetition Planner</div>
+              <div className="text-[11px] text-emerald-100 mt-0.5">
+                Personalized daily/weekly study schedule prioritizing weak GATE topics.
+              </div>
+            </div>
+          </Link>
+        </div>
+
+        {/* Smart Semantic Question Recommendations */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-indigo-600" /> Smart Question Recommendations (NLP Semantic Search)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Matched to your weak areas using Sentence-Transformers embeddings, or search any concept below.
+              </p>
+            </div>
+            <form onSubmit={handleSemanticSearch} className="flex items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                <input
+                  value={recQuery}
+                  onChange={(e) => setRecQuery(e.target.value)}
+                  placeholder="Search concept (e.g. BCNF, deadlock)..."
+                  className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs w-56"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={recLoading}
+                className="px-3 py-1.5 rounded-lg bg-indigo-700 text-white text-xs font-semibold hover:bg-indigo-600"
+              >
+                {recLoading ? "..." : "Find"}
+              </button>
+            </form>
+          </div>
+
+          {recs.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {recs.slice(0, 4).map((r) => (
+                <div key={r.uid} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-blue-700 dark:text-blue-400">{r.uid}</span>
+                    <span className="px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 text-[10px] font-bold">
+                      {r.subject} · {r.topic}
+                    </span>
+                  </div>
+                  <p className="text-slate-700 dark:text-slate-200 line-clamp-2">{r.stem_text}</p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">Recommendations will populate as you attempt tests or search concepts.</p>
+          )}
         </div>
 
         {/* Recent Test History */}

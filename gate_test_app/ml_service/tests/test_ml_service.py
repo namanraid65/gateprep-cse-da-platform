@@ -1,0 +1,98 @@
+import os
+os.environ.setdefault("SKIP_HF_MODEL", "1")
+
+from fastapi.testclient import TestClient
+from app.main import app
+
+client = TestClient(app)
+
+
+def test_health_and_model_metrics():
+    res = client.get("/health")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    assert body["models_loaded"] is True
+    assert body["rag_documents"] > 0
+
+    m_res = client.get("/model-metrics")
+    assert m_res.status_code == 200
+    metrics = m_res.json()
+    assert "logistic_regression" in metrics["models"]
+    assert "random_forest" in metrics["models"]
+    assert metrics["models"]["random_forest"]["roc_auc"] > 0.70
+
+
+def test_predict_and_adaptive_select():
+    p_res = client.post(
+        "/predict",
+        json={
+            "prev_accuracy": 0.78,
+            "topic_accuracy": 0.82,
+            "avg_response_time": 45.0,
+            "difficulty": "Easy",
+            "num_attempts": 18,
+            "recent_accuracy_trend": 0.1,
+            "qtype": "MCQ",
+            "marks": 1,
+        },
+    )
+    assert p_res.status_code == 200
+    pred = p_res.json()
+    assert 0.0 <= pred["predicted_success_prob"] <= 1.0
+    assert pred["predicted_success_prob"] > 0.5
+
+    candidates = [
+        {"uid": "Q1", "subject": "Algorithms", "topic": "Dynamic Programming", "subtopic": "LCS", "difficulty": "Hard", "qtype": "NAT", "marks": 2},
+        {"uid": "Q2", "subject": "Databases", "topic": "Normalization", "subtopic": "BCNF", "difficulty": "Medium", "qtype": "MCQ", "marks": 1},
+        {"uid": "Q3", "subject": "Engineering Mathematics", "topic": "Linear Algebra", "subtopic": "Rank", "difficulty": "Easy", "qtype": "MCQ", "marks": 1},
+    ]
+    a_res = client.post(
+        "/adaptive-select",
+        json={
+            "student_profile": {
+                "prev_accuracy": 0.62,
+                "topic_stats": {
+                    "Dynamic Programming": {"accuracy": 35.0, "attempts": 4, "avg_time": 110.0},
+                    "Linear Algebra": {"accuracy": 85.0, "attempts": 12, "avg_time": 35.0},
+                },
+            },
+            "candidates": candidates,
+            "count": 2,
+        },
+    )
+    assert a_res.status_code == 200
+    sel = a_res.json()["selected"]
+    assert len(sel) == 2
+    assert sel[0]["uid"] == "Q1"
+
+
+def test_semantic_search_tutor_and_study_plan():
+    s_res = client.post("/semantic-search", json={"query": "Dijkstra shortest path negative edges", "top_k": 3})
+    assert s_res.status_code == 200
+    assert len(s_res.json()["results"]) > 0
+
+    t_res = client.post(
+        "/tutor/ask",
+        json={"question": "Explain conflict serializability and strict 2PL in DBMS", "subject": "Databases"},
+    )
+    assert t_res.status_code == 200
+    tutor = t_res.json()
+    assert len(tutor["answer"]) > 50
+    assert len(tutor["retrieved_context"]) > 0
+
+    sp_res = client.post(
+        "/study-plan",
+        json={
+            "topic_performance": [
+                {"subject": "Theory of Computation", "topic": "Decidability", "accuracy": 40.0, "incorrect": 6},
+                {"subject": "Operating System", "topic": "Deadlocks", "accuracy": 55.0, "incorrect": 3},
+            ],
+            "days": 14,
+            "daily_minutes": 90,
+        },
+    )
+    assert sp_res.status_code == 200
+    plan = sp_res.json()
+    assert plan["duration_days"] == 14
+    assert len(plan["tasks"]) >= 14

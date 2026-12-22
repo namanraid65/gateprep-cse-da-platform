@@ -11,12 +11,13 @@ import {
   checkAndEnforceDeadline,
   finalizeAttempt,
 } from "../services/timerService.js";
+import { selectAdaptiveQuestions } from "../services/mlClientService.js";
 
 const router = express.Router();
 
 const startSchema = z.object({
   title: z.string().min(2).max(150).optional(),
-  mode: z.enum(["TOPIC", "SUBJECT", "FULL_MOCK", "PYQ_PAPER", "CUSTOM"]),
+  mode: z.enum(["TOPIC", "SUBJECT", "FULL_MOCK", "PYQ_PAPER", "CUSTOM", "ADAPTIVE"]),
   stream: z.enum(["CS", "DA"]).default("CS"),
   subjects: z.array(z.string()).optional().default([]),
   topics: z.array(z.string()).optional().default([]),
@@ -29,6 +30,7 @@ const startSchema = z.object({
   negativeMarkingEnabled: z.boolean().optional().default(true),
   natTolerance: z.number().min(0).max(5).optional().default(0.005),
   paperId: z.string().optional().default(""),
+  targetProb: z.number().min(0.2).max(0.9).optional().default(0.58),
 });
 
 router.post("/start", requireAuth, async (req, res, next) => {
@@ -40,8 +42,20 @@ router.post("/start", requireAuth, async (req, res, next) => {
     const cfg = parsed.data;
     const isFullMock = cfg.mode === "FULL_MOCK";
     const isPyqPaper = cfg.mode === "PYQ_PAPER";
+    const isAdaptive = cfg.mode === "ADAPTIVE";
 
-    const questions = await selectQuestionsForTest(cfg);
+    let questions;
+    if (isAdaptive) {
+      const adaptiveRes = await selectAdaptiveQuestions({
+        userId: req.user._id,
+        subjects: cfg.subjects,
+        count: cfg.questionCount,
+        targetProb: cfg.targetProb,
+      });
+      questions = adaptiveRes.items.map((x) => x.question);
+    } else {
+      questions = await selectQuestionsForTest(cfg);
+    }
     if (!questions.length) {
       return res.status(404).json({ error: "No validated questions matched your test criteria. Try broadening filters." });
     }
@@ -57,6 +71,8 @@ router.post("/start", requireAuth, async (req, res, next) => {
       cfg.title ||
       (isFullMock
         ? `GATE ${cfg.stream} Full-Length Mock Test (${items.length} Qs · ${totalMarks}M)`
+        : isAdaptive
+        ? `Adaptive ML Practice (${items.length} Qs · Weak-Topic & Difficulty Calibrated)`
         : isPyqPaper
         ? `GATE ${cfg.paperId.replace("_", " ")} Official PYQ Paper`
         : cfg.subtopics.length

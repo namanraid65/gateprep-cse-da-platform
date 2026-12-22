@@ -1,0 +1,242 @@
+import React, { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { CalendarCheck2, CheckCircle2, Circle, Play, RefreshCw, Flame } from "lucide-react";
+import AppShell from "../components/AppShell";
+import { apiRequest } from "../utils/api";
+
+export default function StudyPlannerPage() {
+  const navigate = useNavigate();
+  const [plan, setPlan] = useState(null);
+  const [days, setDays] = useState(14);
+  const [dailyMinutes, setDailyMinutes] = useState(90);
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    apiRequest("/ai/study-plan")
+      .then((res) => setPlan(res.plan))
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+
+  const generatePlan = async () => {
+    setGenerating(true);
+    setError("");
+    try {
+      const res = await apiRequest("/ai/study-plan/generate", {
+        method: "POST",
+        body: { days: Number(days), dailyMinutes: Number(dailyMinutes) },
+      });
+      setPlan(res.plan);
+    } catch (err) {
+      setError(err.message || "Could not generate study plan");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const toggleTask = async (taskId, current) => {
+    if (!plan) return;
+    try {
+      const res = await apiRequest(`/ai/study-plan/${plan._id}/task/${taskId}`, {
+        method: "PATCH",
+        body: { completed: !current },
+      });
+      setPlan(res.plan);
+    } catch (err) {
+      setError(err.message || "Failed to update task");
+    }
+  };
+
+  const launchTopicDrill = async (task) => {
+    try {
+      const isAll = task.subject === "All Subjects";
+      const res = await apiRequest("/tests/start", {
+        method: "POST",
+        body: {
+          mode: isAll ? "ADAPTIVE" : "TOPIC",
+          stream: "CS",
+          subjects: isAll ? [] : [task.subject],
+          topics: isAll ? [] : [task.topic],
+          questionCount: 10,
+          durationMinutes: 25,
+        },
+      });
+      navigate(`/exam/${res.attemptId}`);
+    } catch (err) {
+      setError(err.message || "Could not start drill");
+    }
+  };
+
+  const totalTasks = plan?.tasks?.length || 0;
+  const completedTasks = (plan?.tasks || []).filter((t) => t.completed).length;
+  const progressPct = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+
+  return (
+    <AppShell title="Personalized Spaced-Repetition Study Planner">
+      <div className="space-y-6">
+        {/* Generator Controls */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1 max-w-xl">
+            <h2 className="font-bold text-base flex items-center gap-2">
+              <CalendarCheck2 className="w-5 h-5 text-blue-700" /> Adaptive Study Schedule Generator
+            </h2>
+            <p className="text-xs text-slate-500">
+              Identifies your weakest GATE CSE topics and schedules spaced-repetition reviews (Concept Review → Day +2 Timed Drill → Day +6 Hard Synthesis).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-end gap-3 text-xs">
+            <div>
+              <label className="block font-semibold mb-1">Plan Horizon</label>
+              <select
+                value={days}
+                onChange={(e) => setDays(Number(e.target.value))}
+                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+              >
+                <option value={7}>7 Days (Sprint)</option>
+                <option value={14}>14 Days (Recommended)</option>
+                <option value={21}>21 Days (Deep Cycle)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Daily Study Time</label>
+              <select
+                value={dailyMinutes}
+                onChange={(e) => setDailyMinutes(Number(e.target.value))}
+                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+              >
+                <option value={60}>60 min / day</option>
+                <option value={90}>90 min / day</option>
+                <option value={120}>120 min / day</option>
+                <option value={180}>180 min / day</option>
+              </select>
+            </div>
+            <button
+              type="button"
+              disabled={generating}
+              onClick={generatePlan}
+              className="px-4 py-2 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-bold flex items-center gap-2 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-4 h-4 ${generating ? "animate-spin" : ""}`} />
+              {generating ? "Building Schedule..." : plan ? "Regenerate Plan" : "Generate My Plan"}
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 text-xs text-rose-700 dark:text-rose-300">
+            {error}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="py-12 text-center text-sm text-slate-500">Loading study plan...</div>
+        ) : !plan ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-3">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              No active study plan yet. Click <strong>Generate My Plan</strong> above to create a spaced-repetition schedule from your attempt history.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Progress & Weak Topics */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase text-slate-500">Plan Completion</span>
+                  <span className="text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                    {completedTasks} / {totalTasks} ({progressPct}%)
+                  </span>
+                </div>
+                <div className="w-full h-3 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                  <div className="h-full bg-emerald-600 transition-all" style={{ width: `${progressPct}%` }} />
+                </div>
+                <div className="text-xs text-slate-500">{plan.title}</div>
+              </div>
+
+              <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2.5">
+                <div className="font-bold text-xs uppercase text-slate-500 flex items-center gap-1.5">
+                  <Flame className="w-4 h-4 text-amber-500" /> Prioritized Weak Topics in This Schedule
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(plan.weakTopics || []).map((w, i) => (
+                    <span
+                      key={i}
+                      className="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-semibold"
+                    >
+                      {w.topic} ({w.subject}) · <span className="text-rose-700 dark:text-rose-400">{Math.round(w.accuracy)}%</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Schedule Tasks */}
+            <div className="space-y-3">
+              {plan.tasks.map((task) => (
+                <div
+                  key={task.taskId}
+                  className={`bg-white dark:bg-slate-900 border rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 transition ${
+                    task.completed
+                      ? "border-emerald-300 dark:border-emerald-800 opacity-80"
+                      : "border-slate-200 dark:border-slate-800"
+                  }`}
+                >
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleTask(task.taskId, task.completed)}
+                      className="mt-0.5 text-slate-400 hover:text-emerald-600 shrink-0"
+                      title="Toggle completion"
+                    >
+                      {task.completed ? (
+                        <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                      ) : (
+                        <Circle className="w-5 h-5" />
+                      )}
+                    </button>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300 font-bold">
+                          Day {task.day} ({task.scheduledDate})
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold">
+                          {task.activityType.replace(/_/g, " ")}
+                        </span>
+                        <span className="text-slate-500">
+                          {task.targetDifficulty} · {task.estimatedMinutes} mins
+                        </span>
+                      </div>
+                      <div className={`font-bold text-sm ${task.completed ? "line-through text-slate-500" : ""}`}>
+                        {task.title}
+                      </div>
+                      {task.recommendedQuestions?.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                          <span>Recommended PYQs:</span>
+                          {task.recommendedQuestions.map((rq) => (
+                            <span key={rq.uid} className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono">
+                              {rq.uid}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => launchTopicDrill(task)}
+                    className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-blue-800 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
+                  >
+                    <Play className="w-3.5 h-3.5" /> Start Drill
+                  </button>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    </AppShell>
+  );
+}

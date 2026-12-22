@@ -16,12 +16,18 @@ import {
   Menu,
   X,
   GraduationCap,
+  BrainCircuit,
+  Bot,
+  CalendarCheck2,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 
 const NAV_ITEMS = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { to: "/adaptive-test", label: "Adaptive ML Test", icon: BrainCircuit, badge: "AI" },
+  { to: "/ai-tutor", label: "AI GATE Tutor", icon: Bot, badge: "RAG" },
+  { to: "/study-planner", label: "Study Planner", icon: CalendarCheck2, badge: "SM2" },
   { to: "/practice", label: "Practice Tests", icon: BookOpenCheck },
   { to: "/mock-tests", label: "Full Mock Tests", icon: Award },
   { to: "/pyqs", label: "Previous Year Questions", icon: FileArchive },
@@ -63,21 +69,28 @@ export default function AppShell({ children, title = "Dashboard" }) {
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1">
-        {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+        {NAV_ITEMS.map(({ to, label, icon: Icon, badge }) => (
           <NavLink
             key={to}
             to={to}
             onClick={() => setMobileOpen(false)}
             className={({ isActive }) =>
-              `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
+              `flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
                 isActive
                   ? "bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 border-l-4 border-blue-800 dark:border-blue-400 pl-2"
                   : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
               }`
             }
           >
-            <Icon className="w-4 h-4 shrink-0" />
-            <span>{label}</span>
+            <span className="flex items-center gap-3 min-w-0">
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate">{label}</span>
+            </span>
+            {badge && (
+              <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-[9px] font-bold shrink-0">
+                {badge}
+              </span>
+            )}
           </NavLink>
         ))}
       </nav>
