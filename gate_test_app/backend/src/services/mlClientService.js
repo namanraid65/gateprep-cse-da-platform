@@ -497,31 +497,74 @@ export async function generateStudyPlanFromMl({ userId, days = 14, dailyMinutes 
         seen.add(k);
       }
     }
+    const targetCount = Math.max(3, Math.min(10, Math.floor((days * dailyMinutes * 0.78) / 110)));
     const weakTopics = weakOnly
       .sort((a, b) => (b.potential_gain || 0) - (a.potential_gain || 0))
-      .slice(0, 8);
+      .slice(0, targetCount);
     const today = new Date();
+    const blockMins = Math.min(dailyMinutes, dailyMinutes >= 120 ? 45 : dailyMinutes >= 90 ? 40 : 35);
+    const secondMins = Math.min(dailyMinutes - blockMins, 35);
     const tasks = [];
     for (let d = 1; d <= days; d++) {
-      const t = weakTopics[(d - 1) % weakTopics.length];
       const dt = new Date(today.getTime() + (d - 1) * 86400000).toISOString().slice(0, 10);
+      if (d % 7 === 0) {
+        tasks.push({
+          task_id: `day${d}_fallback_mock`,
+          day: d,
+          scheduled_date: dt,
+          subject: "All Subjects",
+          topic: "Cumulative Mock & Error-Log Audit",
+          current_accuracy: 55,
+          avg_marks: Number(weakTopics.reduce((a, w) => a + (w.avg_marks || 0), 0).toFixed(1)),
+          appearance_pct: 100,
+          potential_gain: Number(weakTopics.reduce((a, w) => a + (w.potential_gain || 0), 0).toFixed(1)),
+          activity_type: "MOCK_CHECKPOINT",
+          title: `Day ${d} Checkpoint: Timed Mock & Error-Log Audit`,
+          target_difficulty: "Medium",
+          estimated_minutes: Math.min(90, dailyMinutes),
+          recommended_questions: [],
+          completed: false,
+        });
+        continue;
+      }
+      const t1 = weakTopics[(d - 1) % weakTopics.length];
       tasks.push({
-        task_id: `day${d}_fallback`,
+        task_id: `day${d}_fallback_1`,
         day: d,
         scheduled_date: dt,
-        subject: t.subject,
-        topic: t.topic,
-        current_accuracy: t.accuracy,
-        avg_marks: t.avg_marks || 0,
-        appearance_pct: t.appearance_pct || 0,
-        potential_gain: t.potential_gain || 0,
-        activity_type: d % 7 === 0 ? "MOCK_CHECKPOINT" : d % 2 === 1 ? "CONCEPT_REVIEW" : "TIMED_DRILL",
-        title: `${t.topic}: ${d % 7 === 0 ? "Max-Marks Mock & Mistake Audit" : "High-ROI GATE PYQ Practice"}`,
-        target_difficulty: d <= 4 ? "Easy" : d <= 10 ? "Medium" : "Hard",
-        estimated_minutes: Math.min(60, dailyMinutes),
+        subject: t1.subject,
+        topic: t1.topic,
+        current_accuracy: t1.accuracy,
+        avg_marks: t1.avg_marks || 0,
+        appearance_pct: t1.appearance_pct || 0,
+        potential_gain: t1.potential_gain || 0,
+        activity_type: d % 2 === 1 ? "CONCEPT_REVIEW" : "TIMED_DRILL",
+        title: `${t1.topic}: ${d % 2 === 1 ? "Concept Mastery & Guided PYQs" : "Spaced Recall #1 (Timed Drill)"}`,
+        target_difficulty: d <= 4 ? "Easy" : "Medium",
+        estimated_minutes: blockMins,
         recommended_questions: [],
         completed: false,
       });
+      if (secondMins >= 25 && weakTopics.length > 1) {
+        const t2 = weakTopics[d % weakTopics.length];
+        tasks.push({
+          task_id: `day${d}_fallback_2`,
+          day: d,
+          scheduled_date: dt,
+          subject: t2.subject,
+          topic: t2.topic,
+          current_accuracy: t2.accuracy,
+          avg_marks: t2.avg_marks || 0,
+          appearance_pct: t2.appearance_pct || 0,
+          potential_gain: t2.potential_gain || 0,
+          activity_type: "SPACED_REVISION",
+          title: `${t2.topic}: Spaced Recall #2 (Mixed PYQ Revision)`,
+          target_difficulty: "Hard",
+          estimated_minutes: secondMins,
+          recommended_questions: [],
+          completed: false,
+        });
+      }
     }
     return {
       duration_days: days,

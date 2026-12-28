@@ -96,3 +96,12 @@ def test_semantic_search_tutor_and_study_plan():
     plan = sp_res.json()
     assert plan["duration_days"] == 14
     assert len(plan["tasks"]) >= 14
+    # Enforce realistic human-paced daily budgets (never > daily_minutes or > 2-3 tasks/day)
+    from collections import defaultdict
+    mins_by_day = defaultdict(int)
+    cnt_by_day = defaultdict(int)
+    for t in plan["tasks"]:
+        mins_by_day[t["day"]] += t["estimated_minutes"]
+        cnt_by_day[t["day"]] += 1
+    assert all(m <= 90 for m in mins_by_day.values())
+    assert all(c <= 2 for c in cnt_by_day.values())
