@@ -1,4 +1,5 @@
 import { Question } from "../models/Question.js";
+import { getActiveSyllabusConfig, getInSyllabusMongoConditions } from "./syllabusService.js";
 
 function shuffle(arr) {
   const a = [...arr];
@@ -250,14 +251,26 @@ async function pickWeightedGeneralAptitude(baseFilter) {
  * - Technical Section: 25 x 1M + 30 x 2M = 55 Qs, 85 Marks distributed strictly by GATE syllabus weightage
  */
 export async function generateFullMockQuestions({ stream = "CS", selectedSubjects = [] }) {
-  const baseFilter = { isValidated: true, streams: stream };
+  const config = await getActiveSyllabusConfig(stream);
+  const inSyllabusClauses = getInSyllabusMongoConditions(config);
+  const baseFilter = {
+    isValidated: true,
+    streams: stream,
+    ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
+  };
 
-  // 1. General Aptitude (10 Qs: 5 x 1M + 5 x 2M = 15 Marks across 4 sub-sections)
-  const pickedGa = await pickWeightedGeneralAptitude(baseFilter);
+  // 1. General Aptitude (included if enabled in SyllabusConfig)
+  const gaEntry = (config.subjects || []).find((s) => s.name === "General Aptitude");
+  const pickedGa = !gaEntry || gaEntry.enabled ? await pickWeightedGeneralAptitude(baseFilter) : [];
 
-  // 2. Determine Technical Subject Quotas (exact 25 x 1M + 30 x 2M = 55 Qs, 85 Marks)
-  const blueprint = GATE_CS_BLUEPRINT;
+  // 2. Technical Subject Quotas driven dynamically by active SyllabusConfig
+  const dynamicTech = (config.subjects || [])
+    .filter((s) => s.enabled && s.name !== "General Aptitude" && (s.m1 > 0 || s.m2 > 0))
+    .map((s) => ({ subject: s.name, m1: s.m1, m2: s.m2 }));
+  const blueprint = dynamicTech.length ? dynamicTech : GATE_CS_BLUEPRINT;
   const bpMap = new Map(blueprint.map((b) => [b.subject, b]));
+  const totalTechM1 = blueprint.reduce((a, b) => a + b.m1, 0) || 25;
+  const totalTechM2 = blueprint.reduce((a, b) => a + b.m2, 0) || 30;
 
   const customTech =
     selectedSubjects && selectedSubjects.length > 0
@@ -272,8 +285,8 @@ export async function generateFullMockQuestions({ stream = "CS", selectedSubject
       const bp = bpMap.get(subj);
       return { subject: subj, weight: bp ? bp.m1 + bp.m2 * 2 : 6 };
     });
-    const alloc1 = allocateProportional(weightedList, (x) => x.weight, 25);
-    const alloc2 = allocateProportional(weightedList, (x) => x.weight, 30);
+    const alloc1 = allocateProportional(weightedList, (x) => x.weight, totalTechM1);
+    const alloc2 = allocateProportional(weightedList, (x) => x.weight, totalTechM2);
     targetQuotas = weightedList.map((w, idx) => ({
       subject: w.subject,
       m1: alloc1[idx].count,
@@ -320,21 +333,21 @@ export async function generateFullMockQuestions({ stream = "CS", selectedSubject
     }
   }
 
-  // Fallback backfill strictly within active syllabus (excluding Legacy Topics) if a custom subset lacked 1M or 2M
-  if (pickedTech1.length < 25 || pickedTech2.length < 30) {
+  // Fallback backfill strictly within active syllabus if a custom subset lacked 1M or 2M
+  if (pickedTech1.length < totalTechM1 || pickedTech2.length < totalTechM2) {
     const allowedSubjects = customTech && customTech.length > 0 ? customTech : blueprint.map((b) => b.subject);
     const fallbackPool = await Question.find({
-      isValidated: true,
+      ...baseFilter,
       subject: { $in: allowedSubjects },
     }).lean();
 
     for (const q of shuffle(fallbackPool)) {
-      if (pickedTech1.length >= 25 && pickedTech2.length >= 30) break;
+      if (pickedTech1.length >= totalTechM1 && pickedTech2.length >= totalTechM2) break;
       if (usedIds.has(q._id.toString())) continue;
-      if (q.marks === 1 && pickedTech1.length < 25) {
+      if (q.marks === 1 && pickedTech1.length < totalTechM1) {
         usedIds.add(q._id.toString());
         pickedTech1.push(q);
-      } else if (q.marks === 2 && pickedTech2.length < 30) {
+      } else if (q.marks === 2 && pickedTech2.length < totalTechM2) {
         usedIds.add(q._id.toString());
         pickedTech2.push(q);
       }
@@ -367,7 +380,12 @@ export async function selectQuestionsForTest(params) {
     return generateFullMockQuestions({ stream, selectedSubjects: subjects });
   }
 
-  const query = { isValidated: true };
+  const config = await getActiveSyllabusConfig(stream);
+  const inSyllabusClauses = getInSyllabusMongoConditions(config);
+  const query = {
+    isValidated: true,
+    ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
+  };
   if (stream && mode !== "CUSTOM") {
     query.streams = stream;
   } else if (stream && params.strictStream !== false && subjects.length === 0) {
@@ -390,13 +408,13 @@ export async function selectQuestionsForTest(params) {
     pool = await Question.find(query).lean();
   }
 
-  // If multiple subjects selected in Custom/Topic test without explicit weight override, draw proportionally by GATE CS weightage!
+  // If multiple subjects selected in Custom/Topic test, draw proportionally by active SyllabusConfig weightage!
   if (subjects.length > 1 || (subjects.length === 0 && topics.length === 0 && subtopics.length === 0)) {
-    const bp = GATE_CS_BLUEPRINT;
-    const bpMap = new Map(bp.map((b) => [b.subject, b.m1 + b.m2 * 2]));
+    const bpMap = new Map(
+      (config.subjects || []).filter((s) => s.enabled).map((s) => [s.name, (s.m1 || 0) + (s.m2 || 0) * 2])
+    );
     const bySubj = new Map();
     for (const q of shuffle(pool)) {
-      if (q.subject === "Out of GATE 2027 Syllabus (Legacy Topics)" && !subjects.includes(q.subject)) continue;
       if (!bySubj.has(q.subject)) bySubj.set(q.subject, []);
       bySubj.get(q.subject).push(q);
     }

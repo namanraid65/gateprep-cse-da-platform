@@ -1,5 +1,6 @@
 import { Question } from "../models/Question.js";
 import { TestAttempt } from "../models/TestAttempt.js";
+import { getActiveSyllabusConfig, getInSyllabusMongoConditions } from "./syllabusService.js";
 
 const ML_SERVICE_URL = () => (process.env.ML_SERVICE_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
@@ -183,7 +184,12 @@ export async function predictQuestionPerformance(features) {
 
 export async function selectAdaptiveQuestions({ userId, subjects = [], subtopics = [], count = 15, targetProb = 0.58 }) {
   const profile = await buildStudentMlProfile(userId);
-  const query = { isValidated: true, subject: { $ne: "Out of GATE 2027 Syllabus (Legacy Topics)" } };
+  const config = await getActiveSyllabusConfig("CS");
+  const inSyllabusClauses = getInSyllabusMongoConditions(config);
+  const query = {
+    isValidated: true,
+    ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
+  };
   if (subjects.length > 0) {
     query.subject = { $in: subjects };
   }
@@ -271,14 +277,29 @@ export async function selectAdaptiveQuestions({ userId, subjects = [], subtopics
 }
 
 export async function semanticQuestionSearch({ query, topK = 8, subject = null }) {
+  const config = await getActiveSyllabusConfig("CS");
+  const disabledSubjects = new Set((config.subjects || []).filter((s) => !s.enabled).map((s) => s.name));
+  const disabledSubtopics = new Set();
+  for (const s of config.subjects || []) {
+    for (const t of s.topics || []) {
+      for (const sb of t.subtopics || []) {
+        if (!s.enabled || !t.enabled || !sb.enabled) disabledSubtopics.add(sb.name);
+      }
+    }
+  }
+  const inSyllabusClauses = getInSyllabusMongoConditions(config);
+
   try {
     const res = await callMlService(
       "/semantic-search",
       "POST",
-      { query, top_k: topK, subject: subject || null, only_questions: true },
+      { query, top_k: Math.min(30, topK * 2), subject: subject || null, only_questions: true },
       6000
     );
-    return { results: res.results || [], embeddingBackend: res.embedding_backend || "sentence-transformers", fallback: false };
+    const filtered = (res.results || [])
+      .filter((r) => !disabledSubjects.has(r.subject) && !disabledSubtopics.has(r.subtopic))
+      .slice(0, topK);
+    return { results: filtered, embeddingBackend: res.embedding_backend || "sentence-transformers", fallback: false };
   } catch {
     // Graceful MongoDB regex/text fallback when Python ML service is unavailable
     const terms = query
@@ -286,7 +307,10 @@ export async function semanticQuestionSearch({ query, topK = 8, subject = null }
       .map((t) => t.replace(/[^a-zA-Z0-9_+-]/g, ""))
       .filter((t) => t.length >= 3)
       .slice(0, 6);
-    const filter = { isValidated: true };
+    const filter = {
+      isValidated: true,
+      ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
+    };
     if (subject) filter.subject = subject;
     if (terms.length > 0) {
       filter.$or = [

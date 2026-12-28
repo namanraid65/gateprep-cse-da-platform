@@ -1,18 +1,32 @@
 import express from "express";
 import { z } from "zod";
 import { Question } from "../models/Question.js";
+import { SyllabusConfig } from "../models/SyllabusConfig.js";
 import { User } from "../models/User.js";
 import { requireAuth } from "../middleware/auth.js";
-import { computeNegativeMarks, getMockBlueprint } from "../services/testGeneratorService.js";
+import { computeNegativeMarks } from "../services/testGeneratorService.js";
+import {
+  buildBlueprintFromConfig,
+  getActiveSyllabusConfig,
+  getInSyllabusMongoConditions,
+  resetSyllabusConfig,
+} from "../services/syllabusService.js";
 import { parseNatRanges } from "../services/gradingService.js";
 
 const router = express.Router();
 
-// Hierarchical Syllabus & PYQ Paper Metadata
+// Hierarchical Syllabus & PYQ Paper Metadata (driven dynamically by SyllabusConfig)
 router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
   try {
     const stream = "CS";
-    const matchStage = { isValidated: true, streams: "CS" };
+    const config = await getActiveSyllabusConfig(stream);
+    const inSyllabusClauses =
+      req.query.includeOutOfSyllabus === "true" ? [] : getInSyllabusMongoConditions(config);
+    const matchStage = {
+      isValidated: true,
+      streams: stream,
+      ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
+    };
 
     const treeAgg = await Question.aggregate([
       { $match: matchStage },
@@ -56,26 +70,13 @@ router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
       });
     }
 
-    const PREFERRED_ORDER = [
-      "Engineering Mathematics",
-      "Digital Logic",
-      "Computer Organization and Architecture",
-      "Programming and Data Structures",
-      "Algorithms",
-      "Theory of Computation",
-      "Compiler Design",
-      "Operating System",
-      "Databases",
-      "Computer Networks",
-      "General Aptitude",
-      "Out of GATE 2027 Syllabus (Legacy Topics)",
-    ];
+    const orderMap = new Map((config.subjects || []).map((s, idx) => [s.name, s.order ?? idx]));
 
     const syllabus = [...subjMap.values()]
       .sort((a, b) => {
-        const ia = PREFERRED_ORDER.indexOf(a.subject);
-        const ib = PREFERRED_ORDER.indexOf(b.subject);
-        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        const ia = orderMap.has(a.subject) ? orderMap.get(a.subject) : 99;
+        const ib = orderMap.has(b.subject) ? orderMap.get(b.subject) : 99;
+        return ia - ib || a.subject.localeCompare(b.subject);
       })
       .map((s) => ({
         subject: s.subject,
@@ -99,8 +100,10 @@ router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
     ]);
 
     res.json({
+      examYear: config.examYear,
+      syllabusTitle: config.title,
       syllabus,
-      blueprint: getMockBlueprint(stream || "CS"),
+      blueprint: buildBlueprintFromConfig(config),
       papers: papers.map((p) => ({
         paperId: p._id.paperId,
         year: p._id.year,
@@ -117,10 +120,97 @@ router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
   }
 });
 
+// Get full editable yearly syllabus configuration (including excluded / legacy subjects & counts)
+router.get("/meta/syllabus-config", requireAuth, async (req, res, next) => {
+  try {
+    const stream = "CS";
+    const config = await getActiveSyllabusConfig(stream);
+    const countsAgg = await Question.aggregate([
+      { $match: { isValidated: true, streams: stream } },
+      { $group: { _id: { subject: "$subject", topic: "$topic", subtopic: "$subtopic" }, count: { $sum: 1 } } },
+    ]);
+    const subtopicCounts = {};
+    for (const row of countsAgg) {
+      subtopicCounts[`${row._id.subject}::${row._id.topic}::${row._id.subtopic}`] = row.count;
+    }
+    res.json({ config, subtopicCounts });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const syllabusConfigSchema = z.object({
+  examYear: z.number().int().min(2000).max(2100),
+  title: z.string().min(3).max(80).optional(),
+  subjects: z.array(
+    z.object({
+      name: z.string().min(1),
+      enabled: z.boolean(),
+      order: z.number().int().optional(),
+      m1: z.number().int().min(0).max(30).default(0),
+      m2: z.number().int().min(0).max(30).default(0),
+      topics: z
+        .array(
+          z.object({
+            name: z.string().min(1),
+            enabled: z.boolean(),
+            subtopics: z
+              .array(
+                z.object({
+                  name: z.string().min(1),
+                  enabled: z.boolean(),
+                })
+              )
+              .default([]),
+          })
+        )
+        .default([]),
+    })
+  ),
+});
+
+router.put("/meta/syllabus-config", requireAuth, async (req, res, next) => {
+  try {
+    const parsed = syllabusConfigSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid syllabus configuration" });
+    }
+    const { examYear, subjects } = parsed.data;
+    const title = parsed.data.title?.trim() || `GATE CSE ${examYear}`;
+    const normalizedSubjects = subjects.map((s, idx) => ({
+      ...s,
+      order: s.order ?? idx,
+    }));
+    const updated = await SyllabusConfig.findOneAndUpdate(
+      { stream: "CS" },
+      { stream: "CS", examYear, title, subjects: normalizedSubjects, updatedBy: req.user.name || "User" },
+      { upsert: true, new: true }
+    ).lean();
+    res.json({ config: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/meta/syllabus-config/reset", requireAuth, async (req, res, next) => {
+  try {
+    const config = await resetSyllabusConfig("CS", req.user.name || "User");
+    res.json({ config });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Count matching questions for Custom Test preview
 router.get("/meta/count", requireAuth, async (req, res, next) => {
   try {
-    const query = { isValidated: true };
+    const config = await getActiveSyllabusConfig("CS");
+    const inSyllabusClauses =
+      req.query.includeOutOfSyllabus === "true" ? [] : getInSyllabusMongoConditions(config);
+    const query = {
+      isValidated: true,
+      ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
+    };
     if (req.query.stream) query.streams = req.query.stream;
     if (req.query.subjects) query.subject = { $in: String(req.query.subjects).split("|").filter(Boolean) };
     if (req.query.topics) query.topic = { $in: String(req.query.topics).split("|").filter(Boolean) };
@@ -146,12 +236,15 @@ router.get("/bookmarks/list", requireAuth, async (req, res, next) => {
   }
 });
 
-// Browse Question Bank (paginated, filterable)
+// Browse Question Bank (paginated, filterable, respects active syllabus by default)
 router.get("/", requireAuth, async (req, res, next) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
-    const query = {};
+    const config = await getActiveSyllabusConfig("CS");
+    const inSyllabusClauses =
+      req.query.includeOutOfSyllabus === "true" ? [] : getInSyllabusMongoConditions(config);
+    const query = inSyllabusClauses.length ? { $and: [...inSyllabusClauses] } : {};
     if (req.query.stream) query.streams = req.query.stream;
     if (req.query.subject) query.subject = req.query.subject;
     if (req.query.topic) query.topic = req.query.topic;

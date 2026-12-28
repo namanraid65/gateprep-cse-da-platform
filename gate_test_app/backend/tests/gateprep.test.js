@@ -449,3 +449,66 @@ describe("AI/ML Adaptive Engine, RAG Tutor, Study Planner & Graceful Fallback", 
     }
   });
 });
+
+describe("Dynamic Yearly Syllabus & Out-of-Syllabus Exclusion", () => {
+  it("excludes out-of-syllabus legacy subjects by default and honors yearly syllabus toggles", async () => {
+    await Question.create({
+      uid: "TEST|LEGACY1",
+      streams: ["CS"],
+      sourceType: "PYQ",
+      isValidated: true,
+      year: 2015,
+      subject: "Out of GATE 2027 Syllabus (Legacy Topics)",
+      topic: "Out of GATE 2027 Syllabus (Legacy Topics)",
+      subtopic: "Software Engineering, Web Technologies & Numerical Methods (Legacy)",
+      difficulty: "Medium",
+      qtype: "MCQ",
+      marks: 1,
+      stemHtml: "<p>Legacy question?</p>",
+      options: { A: { html: "A" }, B: { html: "B" }, C: { html: "C" }, D: { html: "D" } },
+      answerKey: "A",
+      explanationHtml: "<p>Legacy archive item.</p>",
+    });
+
+    const sylDefault = await request(app)
+      .get("/api/questions/meta/syllabus?stream=CS")
+      .set("Authorization", `Bearer ${token}`);
+    expect(sylDefault.status).toBe(200);
+    expect(sylDefault.body.examYear).toBe(2027);
+    expect(sylDefault.body.syllabus.some((s) => s.subject.includes("Legacy"))).toBe(false);
+
+    const qbDefault = await request(app)
+      .get("/api/questions")
+      .set("Authorization", `Bearer ${token}`);
+    expect(qbDefault.status).toBe(200);
+    expect(qbDefault.body.items.some((q) => q.uid === "TEST|LEGACY1")).toBe(false);
+
+    const cfgRes = await request(app)
+      .get("/api/questions/meta/syllabus-config")
+      .set("Authorization", `Bearer ${token}`);
+    expect(cfgRes.status).toBe(200);
+
+    const updatedSubjects = cfgRes.body.config.subjects.map((s) =>
+      s.name === "Databases" ? { ...s, enabled: false } : s
+    );
+    const putRes = await request(app)
+      .put("/api/questions/meta/syllabus-config")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ examYear: 2028, title: "GATE CSE 2028", subjects: updatedSubjects });
+    expect(putRes.status).toBe(200);
+
+    const syl2028 = await request(app)
+      .get("/api/questions/meta/syllabus?stream=CS")
+      .set("Authorization", `Bearer ${token}`);
+    expect(syl2028.status).toBe(200);
+    expect(syl2028.body.examYear).toBe(2028);
+    expect(syl2028.body.syllabusTitle).toBe("GATE CSE 2028");
+    expect(syl2028.body.syllabus.some((s) => s.subject === "Databases")).toBe(false);
+
+    const resetRes = await request(app)
+      .post("/api/questions/meta/syllabus-config/reset")
+      .set("Authorization", `Bearer ${token}`);
+    expect(resetRes.status).toBe(200);
+    expect(resetRes.body.config.examYear).toBe(2027);
+  });
+});

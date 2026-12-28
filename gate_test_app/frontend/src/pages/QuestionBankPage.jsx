@@ -124,21 +124,9 @@ export default function QuestionBankPage() {
               onChange={(e) => { setSubjectFilter(e.target.value); setSubtopicFilter(""); setPage(1); }}
               className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
             >
-              <option value="">All Subjects</option>
-              {[
-                "Engineering Mathematics",
-                "Digital Logic",
-                "Computer Organization and Architecture",
-                "Programming and Data Structures",
-                "Algorithms",
-                "Theory of Computation",
-                "Compiler Design",
-                "Operating System",
-                "Databases",
-                "Computer Networks",
-                "General Aptitude",
-              ].map((s) => (
-                <option key={s} value={s}>{s}</option>
+              <option value="">All Active Syllabus Subjects</option>
+              {syllabus.map((s) => (
+                <option key={s.subject} value={s.subject}>{s.subject} ({s.count})</option>
               ))}
             </select>
             <select

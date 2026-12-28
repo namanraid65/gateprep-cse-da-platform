@@ -227,7 +227,7 @@ export default function AdaptiveTestPage() {
                 Focus Subjects (leave empty to auto-target your weakest topics across all subjects)
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {SUBJECT_LIST.map((s) => {
+                {(syllabus.length ? syllabus.map((s) => s.subject) : SUBJECT_LIST).map((s) => {
                   const active = selectedSubjects.includes(s);
                   return (
                     <button
@@ -343,7 +343,7 @@ export default function AdaptiveTestPage() {
                 }}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
               >
-                {SUBJECT_LIST.map((s) => <option key={s} value={s}>{s}</option>)}
+                {(syllabus.length ? syllabus.map((s) => s.subject) : SUBJECT_LIST).map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
               {predSubtopics.length > 0 ? (
                 <select

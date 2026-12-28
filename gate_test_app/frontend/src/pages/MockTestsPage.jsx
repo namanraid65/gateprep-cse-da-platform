@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Award, Clock, FileCheck, ShieldCheck, Play } from "lucide-react";
 import AppShell from "../components/AppShell";
 import { apiRequest } from "../utils/api";
@@ -19,9 +19,7 @@ export default function MockTestsPage() {
     apiRequest(`/questions/meta/syllabus?stream=${stream}`)
       .then((res) => {
         setSyllabus(
-          (res.syllabus || []).filter(
-            (s) => s.subject !== "General Aptitude" && s.subject !== "Out of GATE 2027 Syllabus (Legacy Topics)"
-          )
+          (res.syllabus || []).filter((s) => s.subject !== "General Aptitude")
         );
         setBlueprint(res.blueprint || null);
       })
@@ -127,13 +125,16 @@ export default function MockTestsPage() {
         {/* Official Weightage Blueprint Table */}
         {blueprint && !selectedSubjects.length && (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div>
                 <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-                  Official GATE {stream} Subject Weightage Blueprint (100 Marks)
+                  {blueprint.syllabusTitle || `GATE ${stream}`} Weightage Blueprint ({blueprint.totalQuestions} Qs · {blueprint.totalMarks} Marks)
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Every full-length mock allocates exact 1M &amp; 2M quotas proportionally by GATE subject weightage (Legacy out-of-syllabus topics excluded).
+                  Mock papers strictly follow your active yearly syllabus configuration (out-of-syllabus topics excluded).{" "}
+                  <Link to="/syllabus" className="text-blue-700 dark:text-blue-400 font-semibold hover:underline">
+                    Customize Syllabus
+                  </Link>
                 </p>
               </div>
               <span className="px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
