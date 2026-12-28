@@ -1628,6 +1628,13 @@ export async function generateStudyPlanFromMl({
       Object.entries(subjectConfidence || {}).map(([k, v]) => [String(k).toLowerCase(), String(v || "moderate").toLowerCase()])
     );
     const prioSet = new Set(prioritySubjects.map((s) => String(s).toLowerCase()));
+    const prioOrderMap = new Map(
+      prioritySubjects.map((s, idx) => [String(s).toLowerCase(), idx])
+    );
+    const getPrioRank = (subj) => {
+      const k = String(subj || "").toLowerCase();
+      return prioOrderMap.has(k) ? prioOrderMap.get(k) : Number.POSITIVE_INFINITY;
+    };
     const resolvedStrategy =
       !strategy || String(strategy).toLowerCase() === "auto"
         ? prioSet.size > 0
@@ -1693,7 +1700,7 @@ export async function generateStudyPlanFromMl({
         .map((t) => `${t.subject}::${t.topic}`.toLowerCase())
     );
     for (const c of catalog) {
-      if (weakOnly.length >= 16) break;
+      if (weakOnly.length >= (prioOrderMap.size > 0 ? 48 : 16)) break;
       const tName = c.subtopic || c.topic;
       const k = `${c.subject}::${tName}`.toLowerCase();
       const sylStat = getSylStatus(c.subject, tName);
@@ -1729,7 +1736,10 @@ export async function generateStudyPlanFromMl({
       }
     }
 
-    const targetCount = Math.max(3, Math.min(12, Math.floor((days * dailyMinutes * 0.78) / 110)));
+    const targetCount = Math.max(
+      3,
+      Math.min(prioOrderMap.size > 0 ? 24 : 12, Math.floor((days * dailyMinutes * 0.78) / 110))
+    );
     const weakTopics = weakOnly
       .sort((a, b) => {
         if (resolvedStrategy === "weakest_first") {
@@ -1737,9 +1747,9 @@ export async function generateStudyPlanFromMl({
           const accB = b.accuracy ?? confAccMap[b.confidence] ?? 55;
           if (accA !== accB) return accA - accB;
         } else if (resolvedStrategy === "interest_first") {
-          const pa = prioSet.has((a.subject || "").toLowerCase()) ? 1 : 0;
-          const pb = prioSet.has((b.subject || "").toLowerCase()) ? 1 : 0;
-          if (pa !== pb) return pb - pa;
+          const ra = getPrioRank(a.subject);
+          const rb = getPrioRank(b.subject);
+          if (ra !== rb) return ra - rb;
         }
         return (b.roi_score || b.potential_gain || 0) - (a.roi_score || a.potential_gain || 0);
       })
@@ -1767,7 +1777,14 @@ export async function generateStudyPlanFromMl({
     const pickNextTask = (dayNum, usedTopics, preferRevision = false) => {
       const dueRevisions = topicProgress
         .filter((tp) => tp.stageIdx > 0 && tp.stageIdx < SR_STAGES.length && tp.nextDay <= dayNum && !usedTopics.has(tp.topic.topic))
-        .sort((a, b) => a.nextDay - b.nextDay || (b.topic.potential_gain || 0) - (a.topic.potential_gain || 0));
+        .sort((a, b) => {
+          if (resolvedStrategy === "interest_first") {
+            const ra = getPrioRank(a.topic.subject);
+            const rb = getPrioRank(b.topic.subject);
+            if (ra !== rb) return ra - rb;
+          }
+          return a.nextDay - b.nextDay || (b.topic.potential_gain || 0) - (a.topic.potential_gain || 0);
+        });
       const unstarted = topicProgress
         .filter((tp) => tp.stageIdx === 0 && !usedTopics.has(tp.topic.topic));
 

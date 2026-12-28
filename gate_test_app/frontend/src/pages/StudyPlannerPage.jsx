@@ -98,6 +98,17 @@ export default function StudyPlannerPage() {
     );
   };
 
+  const movePrioritySubject = (index, delta) => {
+    setPrioritySubjects((prev) => {
+      const nextIdx = index + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(nextIdx, 0, moved);
+      return copy;
+    });
+  };
+
   const setConfidenceFor = (subj, lvl) => {
     setSubjectConfidence((prev) => ({ ...prev, [subj]: lvl }));
   };
@@ -476,17 +487,17 @@ export default function StudyPlannerPage() {
             </div>
           </div>
 
-          {/* 1. Interest / Priority Subjects */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
+          {/* 1. Sequential Study Order (Interest / Priority Subjects) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                1. Which subjects do you want to tackle FIRST? (Optional · e.g. Maths, PDS/Algorithms, DBMS)
+                1. Click subjects in the exact order you want to finish them (1st → 2nd → 3rd…)
               </label>
               {prioritySubjects.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setPrioritySubjects([])}
-                  className="text-xs text-blue-700 hover:underline"
+                  className="text-xs text-blue-700 hover:underline shrink-0"
                 >
                   Clear ({prioritySubjects.length})
                 </button>
@@ -494,7 +505,8 @@ export default function StudyPlannerPage() {
             </div>
             <div className="flex flex-wrap gap-1.5">
               {syllabusSubjects.map((s) => {
-                const active = prioritySubjects.includes(s);
+                const orderIdx = prioritySubjects.indexOf(s);
+                const active = orderIdx !== -1;
                 return (
                   <button
                     key={s}
@@ -506,11 +518,58 @@ export default function StudyPlannerPage() {
                         : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-500"
                     }`}
                   >
-                    {active ? "★ " : ""}{s}
+                    {active ? `${orderIdx + 1}. ` : ""}{s}
                   </button>
                 );
               })}
             </div>
+
+            {prioritySubjects.length > 0 && (
+              <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 space-y-2">
+                <div className="text-[11px] font-bold text-emerald-900 dark:text-emerald-300">
+                  Your Study Sequence (planner finishes each subject&apos;s topics before moving to the next):
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {prioritySubjects.map((s, idx) => (
+                    <div
+                      key={s}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-[11px] font-semibold"
+                    >
+                      <span className="w-4 h-4 rounded-full bg-emerald-700 text-white text-[10px] font-bold flex items-center justify-center">
+                        {idx + 1}
+                      </span>
+                      <span>{s}</span>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => movePrioritySubject(idx, -1)}
+                        aria-label={`Move ${s} earlier`}
+                        className="px-1 text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                      >
+                        ←
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === prioritySubjects.length - 1}
+                        onClick={() => movePrioritySubject(idx, 1)}
+                        aria-label={`Move ${s} later`}
+                        className="px-1 text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                      >
+                        →
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => togglePrioritySubject(s)}
+                        aria-label={`Remove ${s} from sequence`}
+                        className="px-1 text-rose-500 hover:text-rose-700"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 2. Per-Subject Confidence Level */}

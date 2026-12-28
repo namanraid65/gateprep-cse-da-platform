@@ -354,12 +354,11 @@ def generate_spaced_repetition_plan(
 
     all_ranked = sorted(candidate_map.values(), key=_sort_key, reverse=True)
 
-    # Guarantee at least some representation from each chosen priority subject when multiple priorities selected
-    if priority_set and len(priority_set) > 1:
-        interleaved: list[dict[str, Any]] = []
+    # Strictly follow student's chosen subject sequence (finish #1 before starting #2, then #3, etc.)
+    if priority_list and resolved_strategy == "interest_first":
+        ordered: list[dict[str, Any]] = []
         used_topics: set[str] = set()
-        # First take top 2 subtopics from each favorite subject in round-robin so user sees all favorite subjects in Week 1!
-        by_prio: dict[str, list[dict[str, Any]]] = {ps: [] for ps in priority_set}
+        by_prio: dict[str, list[dict[str, Any]]] = {_normalize_key(s): [] for s in priority_list}
         others: list[dict[str, Any]] = []
         for item in all_ranked:
             sk = _normalize_key(item["subject"])
@@ -367,22 +366,18 @@ def generate_spaced_repetition_plan(
                 by_prio[sk].append(item)
             else:
                 others.append(item)
-        # Round-robin across priority_list order
-        max_len = max((len(v) for v in by_prio.values()), default=0)
-        for i in range(max_len):
-            for s in priority_list:
-                arr = by_prio.get(_normalize_key(s), [])
-                if i < len(arr):
-                    tk = _normalize_key(arr[i]["topic"])
-                    if tk not in used_topics:
-                        interleaved.append(arr[i])
-                        used_topics.add(tk)
+        for s in priority_list:
+            for item in by_prio.get(_normalize_key(s), []):
+                tk = _normalize_key(item["topic"])
+                if tk not in used_topics:
+                    ordered.append(item)
+                    used_topics.add(tk)
         for item in others:
             tk = _normalize_key(item["topic"])
             if tk not in used_topics:
-                interleaved.append(item)
+                ordered.append(item)
                 used_topics.add(tk)
-        all_ranked = interleaved
+        all_ranked = ordered
 
     if is_long_horizon:
         max_by_budget = max(8, int((phase1_available * 0.90) // max(60, cycle_cost)))
