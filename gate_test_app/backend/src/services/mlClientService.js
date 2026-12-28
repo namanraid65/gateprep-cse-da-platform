@@ -395,7 +395,7 @@ async function buildFiveYearSubtopicCatalog(stream = "CS") {
     year: { $ne: null },
     ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
   })
-    .select("paperId year subject topic subtopic marks")
+    .select("uid paperId year subject topic subtopic marks")
     .lean();
 
   if (!rawPyqs.length) return [];
@@ -421,6 +421,10 @@ async function buildFiveYearSubtopicCatalog(stream = "CS") {
     const cur = agg.get(key);
     cur.papers.add(q.paperId);
     cur.marks += q.marks || 0;
+    if (!cur.samples) cur.samples = [];
+    if (cur.samples.length < 3 && q.uid) {
+      cur.samples.push({ uid: q.uid, year: q.year, marks: q.marks });
+    }
   }
 
   return [...agg.values()]
@@ -431,9 +435,9 @@ async function buildFiveYearSubtopicCatalog(stream = "CS") {
       subtopic: d.subtopic,
       avg_marks: Number((d.marks / paperCount).toFixed(2)),
       appearance_pct: Number(((d.papers.size / paperCount) * 100).toFixed(1)),
+      sample_questions: d.samples || [],
     }))
-    .sort((a, b) => b.avg_marks * b.appearance_pct - a.avg_marks * a.appearance_pct)
-    .slice(0, 30);
+    .sort((a, b) => b.avg_marks * b.appearance_pct - a.avg_marks * a.appearance_pct);
 }
 
 export async function generateStudyPlanFromMl({ userId, days = 14, dailyMinutes = 90 }) {
@@ -451,7 +455,7 @@ export async function generateStudyPlanFromMl({ userId, days = 14, dailyMinutes 
         daily_minutes: dailyMinutes,
         high_yield_catalog: highYieldCatalog,
       },
-      10000
+      15000
     );
     return { ...res, fallback: false };
   } catch {

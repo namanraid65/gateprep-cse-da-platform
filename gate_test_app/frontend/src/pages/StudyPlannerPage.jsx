@@ -9,6 +9,8 @@ export default function StudyPlannerPage() {
   const [plan, setPlan] = useState(null);
   const [days, setDays] = useState(14);
   const [dailyMinutes, setDailyMinutes] = useState(90);
+  const [selectedMonth, setSelectedMonth] = useState(1);
+  const [showAllFocus, setShowAllFocus] = useState(false);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
@@ -33,6 +35,7 @@ export default function StudyPlannerPage() {
         body: { days: Number(days), dailyMinutes: Number(dailyMinutes) },
       });
       setPlan(res.plan);
+      setSelectedMonth(1);
     } catch (err) {
       setError(err.message || "Could not generate study plan");
     } finally {
@@ -92,16 +95,37 @@ export default function StudyPlannerPage() {
           </div>
           <div className="flex flex-wrap items-end gap-3 text-xs">
             <div>
-              <label className="block font-semibold mb-1">Plan Horizon</label>
+              <label className="block font-semibold mb-1">Plan Horizon (Sprint → 11 Months)</label>
               <select
-                value={days}
-                onChange={(e) => setDays(Number(e.target.value))}
-                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                value={[7, 14, 21, 30, 60, 90, 180, 270, 330, 365].includes(days) ? days : "custom"}
+                onChange={(e) => {
+                  if (e.target.value !== "custom") setDays(Number(e.target.value));
+                }}
+                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold"
               >
-                <option value={7}>7 Days (Sprint)</option>
-                <option value={14}>14 Days (Recommended)</option>
-                <option value={21}>21 Days (Deep Cycle)</option>
+                <option value={7}>7 Days (1-Week Sprint)</option>
+                <option value={14}>14 Days (2-Week Boost)</option>
+                <option value={21}>21 Days (3-Week Cycle)</option>
+                <option value={30}>1 Month (30 Days)</option>
+                <option value={60}>2 Months (60 Days)</option>
+                <option value={90}>3 Months (90 Days)</option>
+                <option value={180}>6 Months (180 Days)</option>
+                <option value={270}>9 Months (270 Days)</option>
+                <option value={330}>11 Months (330 Days · Full GATE Roadmap)</option>
+                <option value={365}>12 Months (365 Days · Full Year)</option>
+                <option value="custom">Custom ({days} Days)</option>
               </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Or Exact Days</label>
+              <input
+                type="number"
+                min={7}
+                max={365}
+                value={days}
+                onChange={(e) => setDays(Math.max(7, Math.min(365, Number(e.target.value) || 7)))}
+                className="w-20 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold"
+              />
             </div>
             <div>
               <label className="block font-semibold mb-1">Daily Study Time</label>
@@ -174,11 +198,23 @@ export default function StudyPlannerPage() {
               </div>
 
               <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2.5">
-                <div className="font-bold text-xs uppercase text-slate-500 flex items-center gap-1.5">
-                  <Flame className="w-4 h-4 text-amber-500" /> Top Score-ROI Subtopics Prioritized for Maximum Marks
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-xs uppercase text-slate-500 flex items-center gap-1.5">
+                    <Flame className="w-4 h-4 text-amber-500" />
+                    Top Score-ROI Subtopics Prioritized ({(plan.weakTopics || []).length} scheduled)
+                  </div>
+                  {(plan.weakTopics || []).length > 10 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllFocus((v) => !v)}
+                      className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline"
+                    >
+                      {showAllFocus ? "Show Top 10" : `Show All ${(plan.weakTopics || []).length}`}
+                    </button>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {(plan.weakTopics || []).map((w, i) => (
+                  {(showAllFocus ? plan.weakTopics || [] : (plan.weakTopics || []).slice(0, 10)).map((w, i) => (
                     <span
                       key={i}
                       className="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-semibold flex items-center gap-1.5 flex-wrap"
@@ -199,15 +235,68 @@ export default function StudyPlannerPage() {
               </div>
             </div>
 
+            {/* Multi-Month 3-Phase Roadmap Summary (for 2–12 Month plans) */}
+            {plan.roadmapPhases?.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {plan.roadmapPhases.map((ph) => (
+                  <div
+                    key={ph.phase}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-bold">
+                      <span className="text-blue-700 dark:text-blue-400 uppercase">{ph.label}</span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                        Days {ph.start_day}–{ph.end_day}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">{ph.goal}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Month Tabs when schedule spans > 30 days */}
+            {(plan.durationDays || 0) > 30 && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-bold text-slate-500 mr-2">Browse by Month:</span>
+                {Array.from({ length: Math.ceil((plan.durationDays || 30) / 30) }, (_, mIdx) => {
+                  const mNum = mIdx + 1;
+                  const sDay = mIdx * 30 + 1;
+                  const eDay = Math.min(plan.durationDays, mNum * 30);
+                  return (
+                    <button
+                      key={mNum}
+                      type="button"
+                      onClick={() => setSelectedMonth(mNum)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                        selectedMonth === mNum
+                          ? "bg-blue-900 text-white"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+                      }`}
+                    >
+                      Month {mNum} (D{sDay}–{eDay})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Schedule Tasks Grouped Day-by-Day (strictly capped to dailyMinutes & <= 2-3 topics/day) */}
             <div className="space-y-4">
               {Object.entries(
-                (plan.tasks || []).reduce((acc, t) => {
-                  const k = t.day || 1;
-                  if (!acc[k]) acc[k] = [];
-                  acc[k].push(t);
-                  return acc;
-                }, {})
+                (plan.tasks || [])
+                  .filter((t) => {
+                    if ((plan.durationDays || 0) <= 30) return true;
+                    const sDay = (selectedMonth - 1) * 30 + 1;
+                    const eDay = selectedMonth * 30;
+                    return t.day >= sDay && t.day <= eDay;
+                  })
+                  .reduce((acc, t) => {
+                    const k = t.day || 1;
+                    if (!acc[k]) acc[k] = [];
+                    acc[k].push(t);
+                    return acc;
+                  }, {})
               )
                 .sort((a, b) => Number(a[0]) - Number(b[0]))
                 .map(([dayNum, dayTasks]) => {

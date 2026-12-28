@@ -57,7 +57,7 @@ class TutorAskInput(BaseModel):
 
 class StudyPlanInput(BaseModel):
     topic_performance: list[dict[str, Any]] = Field(default_factory=list)
-    days: int = Field(14, ge=7, le=30)
+    days: int = Field(14, ge=7, le=365)
     daily_minutes: int = Field(90, ge=20, le=360)
     high_yield_catalog: list[dict[str, Any]] = Field(default_factory=list)
 

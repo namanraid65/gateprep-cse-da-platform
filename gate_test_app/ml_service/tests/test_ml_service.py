@@ -105,3 +105,13 @@ def test_semantic_search_tutor_and_study_plan():
         cnt_by_day[t["day"]] += 1
     assert all(m <= 90 for m in mins_by_day.values())
     assert all(c <= 2 for c in cnt_by_day.values())
+
+    # Long-horizon 11-month (330-day) full syllabus roadmap check
+    long_res = client.post("/study-plan", json={"topic_performance": [], "days": 330, "daily_minutes": 120})
+    assert long_res.status_code == 200
+    lp = long_res.json()
+    assert lp["duration_days"] == 330
+    assert lp["max_daily_minutes_scheduled"] <= 120
+    assert lp["max_topics_per_day"] <= 2
+    assert len(lp["roadmap_phases"]) == 3
+    assert len(lp["weak_topics"]) >= 18

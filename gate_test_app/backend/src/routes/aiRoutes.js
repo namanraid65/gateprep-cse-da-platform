@@ -277,7 +277,7 @@ router.get("/study-plan", requireAuth, async (req, res, next) => {
 
 router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
   try {
-    const days = Math.min(30, Math.max(7, Number(req.body?.days) || 14));
+    const days = Math.min(365, Math.max(7, Number(req.body?.days) || 14));
     const dailyMinutes = Math.min(360, Math.max(30, Number(req.body?.dailyMinutes) || 90));
     const generated = await generateStudyPlanFromMl({
       userId: req.user._id,
@@ -288,13 +288,17 @@ router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
     // Archive older active plans for this user
     await StudyPlan.updateMany({ userId: req.user._id, status: "ACTIVE" }, { $set: { status: "ARCHIVED" } });
 
+    const horizonLabel =
+      days >= 60 ? `${Math.round(days / 30)}-Month (${days}-Day)` : `${days}-Day`;
+
     const plan = await StudyPlan.create({
       userId: req.user._id,
-      title: `${days}-Day Max-Marks GATE Study Plan (${dailyMinutes}m/day)`,
+      title: `${horizonLabel} Max-Marks GATE Study Plan (${dailyMinutes}m/day)`,
       durationDays: generated.duration_days,
       dailyMinutes: generated.daily_minutes,
       estimatedMarksCoverage: generated.estimated_marks_coverage || 0,
       expectedScoreBoost: generated.expected_score_boost || 0,
+      roadmapPhases: generated.roadmap_phases || [],
       weakTopics: generated.weak_topics || [],
       tasks: (generated.tasks || []).map((t) => ({
         taskId: t.task_id,

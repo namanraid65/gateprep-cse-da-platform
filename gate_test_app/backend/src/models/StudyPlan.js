@@ -34,6 +34,7 @@ const studyPlanSchema = new mongoose.Schema(
     dailyMinutes: { type: Number, default: 90 },
     estimatedMarksCoverage: { type: Number, default: 0 },
     expectedScoreBoost: { type: Number, default: 0 },
+    roadmapPhases: { type: [mongoose.Schema.Types.Mixed], default: [] },
     weakTopics: { type: [mongoose.Schema.Types.Mixed], default: [] },
     tasks: { type: [studyTaskSchema], default: [] },
     status: { type: String, enum: ["ACTIVE", "ARCHIVED"], default: "ACTIVE" },
