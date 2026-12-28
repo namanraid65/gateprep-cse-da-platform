@@ -31,18 +31,6 @@ export const GATE_CS_BLUEPRINT = [
   { subject: "Compiler Design", m1: 2, m2: 1 },                      // 3 Qs, 4 Marks
 ];
 
-/**
- * Official GATE DA Technical Subject Quotas (55 Qs: 25 x 1M + 30 x 2M = 85 Marks).
- */
-export const GATE_DA_BLUEPRINT = [
-  { subject: "Engineering Mathematics", m1: 7, m2: 10 },
-  { subject: "Machine Learning", m1: 4, m2: 6 },
-  { subject: "Programming and Data Structures", m1: 4, m2: 4 },
-  { subject: "Artificial Intelligence", m1: 3, m2: 4 },
-  { subject: "Databases", m1: 4, m2: 3 },
-  { subject: "Algorithms", m1: 3, m2: 3 },
-];
-
 // Within-Engineering-Math topic quotas so Discrete Math / Probability carry true weight
 const EM_TOPIC_QUOTAS = {
   CS: [
@@ -50,11 +38,6 @@ const EM_TOPIC_QUOTAS = {
     { topic: "Linear Algebra", m1: 1, m2: 1 },             // 2 Qs, 3M
     { topic: "Probability and Statistics", m1: 0, m2: 1 }, // 1 Q, 2M
     { topic: "Calculus", m1: 1, m2: 0 },                   // 1 Q, 1M
-  ],
-  DA: [
-    { topic: "Probability and Statistics", m1: 3, m2: 4 }, // 7 Qs, 11M
-    { topic: "Linear Algebra", m1: 2, m2: 3 },             // 5 Qs, 8M
-    { topic: "Calculus", m1: 2, m2: 3 },                   // 5 Qs, 8M
   ],
 };
 

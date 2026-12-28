@@ -26,7 +26,7 @@ function findActiveSubtopicSet(config) {
   return active;
 }
 
-// GET full CS or DA official syllabus with per-subtopic progress, stats, and rule summary
+// GET full GATE CSE official syllabus with per-subtopic progress, stats, and rule summary
 router.get("/", requireAuth, async (req, res, next) => {
   try {
     if (req.query.stream && req.query.stream !== "CS") {

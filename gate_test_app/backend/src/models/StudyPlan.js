@@ -35,7 +35,7 @@ const studyTaskSchema = new mongoose.Schema(
 const studyPlanSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
-    stream: { type: String, enum: ["CS", "DA"], default: "CS" },
+    stream: { type: String, enum: ["CS"], default: "CS" },
     title: { type: String, default: "Personalized Spaced-Repetition GATE Plan" },
     durationDays: { type: Number, default: 14 },
     dailyMinutes: { type: Number, default: 90 },

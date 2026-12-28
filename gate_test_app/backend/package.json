@@ -1,14 +1,14 @@
 {
   "name": "gateprep-backend",
   "version": "1.0.0",
-  "description": "GATEPrep CS & DA Online Examination Platform Backend",
+  "description": "GATEPrep GATE CSE Online Examination Platform Backend",
   "main": "src/server.js",
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "seed": "node src/seed/seedDatabase.js",
-    "test": "vitest run"
+    "test": "vitest run --no-file-parallelism"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

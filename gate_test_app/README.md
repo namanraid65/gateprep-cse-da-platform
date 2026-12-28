@@ -53,7 +53,7 @@ gate_test_app/
 │   │   │   └── AiInteraction.js     # AI_INTERACTION
 │   │   ├── routes/                  # authRoutes, questionRoutes, testRoutes, analyticsRoutes, aiRoutes
 │   │   ├── services/                # gradingService, timerService, testGeneratorService, mlClientService
-│   │   └── seed/                    # seedDatabase.js & curatedDaAndLinearAlgebra.js
+│   │   └── seed/                    # seedDatabase.js & curatedCsLinearAlgebra.js
 │   ├── tests/gateprep.test.js       # Vitest + Supertest integration test suite
 │   └── .env.example
 └── frontend/                        # React 19 + Vite + Tailwind CSS + Recharts + KaTeX (:5173)

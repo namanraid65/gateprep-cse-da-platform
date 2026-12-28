@@ -15,16 +15,6 @@ export const DEFAULT_SUBJECT_BLUEPRINT = [
   { name: "Computer Networks", m1: 2, m2: 3 },
 ];
 
-export const DEFAULT_DA_SUBJECT_BLUEPRINT = [
-  { name: "General Aptitude", m1: 5, m2: 5 },
-  { name: "Engineering Mathematics", m1: 7, m2: 10 },
-  { name: "Machine Learning", m1: 4, m2: 6 },
-  { name: "Programming and Data Structures", m1: 4, m2: 4 },
-  { name: "Artificial Intelligence", m1: 3, m2: 4 },
-  { name: "Databases", m1: 4, m2: 3 },
-  { name: "Algorithms", m1: 3, m2: 3 },
-];
-
 export const EM_TOPIC_QUOTAS = {
   CS: [
     { topic: "Discrete Mathematics", m1: 2, m2: 3 },

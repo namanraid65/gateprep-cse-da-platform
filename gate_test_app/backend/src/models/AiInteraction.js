@@ -7,7 +7,7 @@ import mongoose from "mongoose";
 const aiInteractionSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
-    stream: { type: String, enum: ["CS", "DA"], default: "CS" },
+    stream: { type: String, enum: ["CS"], default: "CS" },
     mode: { type: String, default: "explain" },
     subject: { type: String, default: "" },
     topic: { type: String, default: "" },

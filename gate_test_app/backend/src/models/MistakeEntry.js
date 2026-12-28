@@ -38,7 +38,7 @@ const mistakeEntrySchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
     questionId: { type: mongoose.Schema.Types.ObjectId, ref: "Question", required: true },
-    stream: { type: String, enum: ["CS", "DA"], required: true, default: "CS" },
+    stream: { type: String, enum: ["CS"], required: true, default: "CS" },
 
     uid: { type: String, default: "" },
     year: { type: Number, default: null },

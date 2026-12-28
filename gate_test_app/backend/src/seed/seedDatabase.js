@@ -10,33 +10,13 @@ import { TestAttempt } from "../models/TestAttempt.js";
 import { parseNatRanges } from "../services/gradingService.js";
 import { computeNegativeMarks, generateFullMockQuestions, mapQuestionsToAttemptItems } from "../services/testGeneratorService.js";
 import { finalizeAttempt } from "../services/timerService.js";
-import { CURATED_QUESTIONS } from "./curatedDaAndLinearAlgebra.js";
+import { CURATED_QUESTIONS } from "./curatedCsLinearAlgebra.js";
 
 dotenv.config();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_PATH = path.resolve(__dirname, "../../../data/questions_web.json");
 
-const DA_SHARED_EM_TOPICS = new Set(["Linear Algebra", "Calculus", "Probability and Statistics"]);
-const DA_SHARED_PDS_SUBTOPICS = new Set([
-  "Arrays, stacks, queues, linked lists",
-  "Trees, binary search trees, binary heaps",
-  "Graphs",
-]);
-const DA_SHARED_DB_SUBTOPICS = new Set([
-  "ER-model",
-  "Relational model: relational algebra, tuple calculus, SQL",
-  "Integrity constraints, normal forms",
-  "File organization, indexing (e.g., B and B+ trees)",
-]);
-
-function inferStreams(q) {
-  const subj = q.subject || "";
-  if (subj === "General Aptitude" || subj === "Algorithms") return ["CS", "DA"];
-  if (subj === "Engineering Mathematics" && DA_SHARED_EM_TOPICS.has(q.topic)) return ["CS", "DA"];
-  if (subj === "Databases" && DA_SHARED_DB_SUBTOPICS.has(q.subtopic)) return ["CS", "DA"];
-  if (subj === "Programming and Data Structures" && DA_SHARED_PDS_SUBTOPICS.has(q.subtopic) && !q.code_html) {
-    return ["CS", "DA"];
-  }
+function inferStreams() {
   return ["CS"];
 }
 
@@ -74,8 +54,12 @@ export async function ensureSeeded() {
     }));
     if (missingCurated.length > 0) {
       await Question.insertMany(missingCurated, { ordered: false });
-      console.log(`[Seed] Added ${missingCurated.length} curated CS/DA practice questions.`);
+      console.log(`[Seed] Added ${missingCurated.length} curated CS practice questions.`);
     }
+
+    // Remove legacy DA-only curated questions & enforce pure CS-only stream tags across existing DB records
+    await Question.deleteMany({ uid: { $regex: /^CURATED\|DA\|/ } });
+    await Question.updateMany({ streams: "DA" }, { $pull: { streams: "DA" } });
 
     // Sync upgraded explanations, standardized MTA keys, Token-Ring legacy classification, streams, and calibrated difficulty into existing DBs
     const needsSync = await Question.countDocuments({
@@ -83,8 +67,7 @@ export async function ensureSeeded() {
         { sourceType: { $in: ["PYQ", "MANUAL_VERIFIED"] }, explanationHtml: { $not: /exp-detailed/ } },
         { uid: { $in: ["2007_CS|66", "2014_CS1|36"] }, subject: "Computer Networks" },
         { uid: { $in: ["2012_CS|3", "2012_CS|29", "2012_CS|38", "2012_CS|39", "2012_CS|45", "2012_CS|60"] }, answerKey: "Marks to All" },
-        { subject: "General Aptitude", streams: { $ne: "DA" } },
-        { uid: "CURATED|LA|SUB|01", streams: { $ne: "DA" } },
+        { streams: { $ne: "CS" } },
       ],
     });
     if (needsSync > 0) {

@@ -11,7 +11,7 @@ const optionSchema = new mongoose.Schema(
 const questionSchema = new mongoose.Schema(
   {
     uid: { type: String, required: true, unique: true, index: true },
-    streams: { type: [String], enum: ["CS", "DA"], default: ["CS"], index: true },
+    streams: { type: [String], enum: ["CS"], default: ["CS"], index: true },
     sourceType: {
       type: String,
       enum: ["PYQ", "MANUAL_VERIFIED", "AI_GENERATED"],

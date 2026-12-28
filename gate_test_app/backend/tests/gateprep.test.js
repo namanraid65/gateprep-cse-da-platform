@@ -64,7 +64,7 @@ beforeAll(async () => {
     },
     {
       uid: "TEST|MSQ2",
-      streams: ["CS", "DA"],
+      streams: ["CS"],
       sourceType: "MANUAL_VERIFIED",
       isValidated: true,
       subject: "Engineering Mathematics",
@@ -81,7 +81,7 @@ beforeAll(async () => {
     },
     {
       uid: "TEST|NAT2",
-      streams: ["CS", "DA"],
+      streams: ["CS"],
       sourceType: "PYQ",
       isValidated: true,
       year: 2023,

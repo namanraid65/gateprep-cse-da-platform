@@ -10,7 +10,7 @@ import { Question } from "../src/models/Question.js";
 import { User } from "../src/models/User.js";
 import { ensureSeeded } from "../src/seed/seedDatabase.js";
 import { parseNatRanges } from "../src/services/gradingService.js";
-import { CURATED_QUESTIONS } from "../src/seed/curatedDaAndLinearAlgebra.js";
+import { CURATED_QUESTIONS } from "../src/seed/curatedCsLinearAlgebra.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "../..");
@@ -133,7 +133,7 @@ describe("Question Bank Data-Quality & Syllabus Integrity", () => {
     expect(qbAllRes.status).toBe(200);
 
     const syllabusSum = syllabusRes.body.syllabus.reduce((acc, s) => acc + s.count, 0);
-    const csCuratedCount = CURATED_QUESTIONS.filter((q) => q.streams.includes("CS")).length; // 7 shared LA
+    const csCuratedCount = CURATED_QUESTIONS.length; // 7 CS Linear Algebra
     const expectedActive = 1925 + csCuratedCount; // 1932
 
     expect(overviewRes.body.kpis.totalBankQuestions).toBe(expectedActive);

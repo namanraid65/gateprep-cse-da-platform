@@ -56,7 +56,7 @@ const testAttemptSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
-    stream: { type: String, enum: ["CS", "DA"], default: "CS" },
+    stream: { type: String, enum: ["CS"], default: "CS" },
     config: {
       durationMinutes: { type: Number, required: true },
       totalMarks: { type: Number, required: true },

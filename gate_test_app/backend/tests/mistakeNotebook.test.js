@@ -94,23 +94,6 @@ beforeAll(async () => {
       answerKey: "C",
       explanationHtml: "<p>CLR is most powerful.</p>",
     },
-    {
-      uid: "MN|DA1",
-      streams: ["DA"],
-      sourceType: "MANUAL_VERIFIED",
-      isValidated: true,
-      subject: "Machine Learning",
-      topic: "Regularization",
-      subtopic: "Ridge vs Lasso",
-      difficulty: "Medium",
-      qtype: "MCQ",
-      marks: 2,
-      negativeMarks: computeNegativeMarks("MCQ", 2),
-      stemHtml: "<p>Which penalty produces exact zero weights?</p>",
-      options: { A: { html: "L1" }, B: { html: "L2" }, C: { html: "Dropout" }, D: { html: "BatchNorm" } },
-      answerKey: "A",
-      explanationHtml: "<p>L1 diamond corners induce sparsity.</p>",
-    },
   ]);
 
   const reg = await request(app).post("/api/auth/register").send({
@@ -256,15 +239,30 @@ describe("Complete Mistake Notebook System (Pure CS-Only)", () => {
     expect(drillStart.status).toBe(201);
     expect(drillStart.body.questionCount).toBe(2); // MN|MCQ1 & MN|NAT1 (MSQ1 is resolved, SKIP1 is manual bookmark)
 
-    // 5. Verify pure CS-only lock rejects DA requests & excludes DA-only questions
+    // 5. Verify pure CS-only lock rejects DA requests at API & schema levels
+    await expect(
+      Question.create({
+        uid: "MN|DA_BLOCKED",
+        streams: ["DA"],
+        sourceType: "MANUAL_VERIFIED",
+        subject: "Algorithms",
+        topic: "Algorithms",
+        subtopic: "Sorting",
+        qtype: "MCQ",
+        marks: 1,
+        stemHtml: "<p>Blocked DA test item</p>",
+        answerKey: "A",
+      })
+    ).rejects.toThrow();
+
     const daStart = await request(app)
       .post("/api/tests/start")
       .set("Authorization", `Bearer ${token}`)
-      .send({ mode: "CUSTOM", stream: "DA", subjects: ["Machine Learning"], questionCount: 1, durationMinutes: 5 });
+      .send({ mode: "CUSTOM", stream: "DA", subjects: ["Algorithms"], questionCount: 1, durationMinutes: 5 });
     expect(daStart.status).toBe(400);
 
     const daNb = await request(app).get("/api/mistakes?stream=DA").set("Authorization", `Bearer ${token}`);
     expect(daNb.status).toBe(400);
-    expect(nb.body.mistakes.some((m) => m.uid === "MN|DA1")).toBe(false);
+    expect(nb.body.mistakes.every((m) => m.stream === "CS")).toBe(true);
   });
 });

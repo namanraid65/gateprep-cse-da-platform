@@ -8,7 +8,7 @@ const userSchema = new mongoose.Schema(
     googleId: { type: String, unique: true, sparse: true, index: true },
     authProvider: { type: String, enum: ["local", "google"], default: "local" },
     avatarUrl: { type: String, default: "" },
-    targetStream: { type: String, enum: ["CS", "DA"], default: "CS" },
+    targetStream: { type: String, enum: ["CS"], default: "CS" },
     role: { type: String, enum: ["student", "admin"], default: "student" },
     bookmarks: [{ type: mongoose.Schema.Types.ObjectId, ref: "Question" }],
     completedSubtopics: { type: [String], default: [] },
