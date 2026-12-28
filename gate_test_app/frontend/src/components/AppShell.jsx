@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard,
   BookOpenCheck,
@@ -25,36 +25,118 @@ import {
   BookMarked,
   MessageSquarePlus,
   ShieldCheck,
+  ChevronDown,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import { apiRequest } from "../utils/api";
 
-const NAV_ITEMS = [
+const CORE_NAV_ITEMS = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/adaptive-test", label: "Adaptive ML Test", icon: BrainCircuit, badge: "AI" },
-  { to: "/ai-tutor", label: "AI GATE Tutor", icon: Bot, badge: "RAG" },
-  { to: "/study-planner", label: "Study Planner", icon: CalendarCheck2, badge: "SM2" },
   { to: "/practice", label: "Practice Tests", icon: BookOpenCheck },
-  { to: "/trends", label: "5-Year PYQ Trends", icon: TrendingUp, badge: "5Y" },
   { to: "/mock-tests", label: "Full Mock Tests", icon: Award },
-  { to: "/pyqs", label: "Previous Year Questions", icon: FileArchive },
-  { to: "/custom-test", label: "Custom Test Generator", icon: SlidersHorizontal },
-  { to: "/analytics", label: "Performance Analytics", icon: BarChart3 },
-  { to: "/history", label: "Test History", icon: History },
-  { to: "/mistakes", label: "Mistake Notebook", icon: AlertTriangle },
-  { to: "/formula-book", label: "Formula & Notes", icon: BookMarked, badge: "NEW" },
-  { to: "/bookmarks", label: "Bookmarked Questions", icon: Bookmark },
-  { to: "/question-bank", label: "Question Bank", icon: Database },
-  { to: "/syllabus", label: "Syllabus Tracker", icon: Settings2 },
-  { to: "/feedback", label: "Beta Feedback", icon: MessageSquarePlus, badge: "BETA" },
+  { to: "/pyqs", label: "PYQ Papers", icon: FileArchive },
+];
+
+const NAV_GROUPS = [
+  {
+    id: "ai",
+    label: "AI & Smart Prep",
+    items: [
+      { to: "/ai-tutor", label: "AI GATE Tutor", icon: Bot, badge: "RAG" },
+      { to: "/adaptive-test", label: "Adaptive ML Test", icon: BrainCircuit, badge: "AI" },
+      { to: "/study-planner", label: "Study Planner", icon: CalendarCheck2 },
+      { to: "/custom-test", label: "Custom Test", icon: SlidersHorizontal },
+    ],
+  },
+  {
+    id: "revise",
+    label: "Library & Revision",
+    items: [
+      { to: "/syllabus", label: "Syllabus Tracker", icon: Settings2 },
+      { to: "/mistakes", label: "Mistake Notebook", icon: AlertTriangle },
+      { to: "/formula-book", label: "Formula & Notes", icon: BookMarked },
+      { to: "/bookmarks", label: "Bookmarks", icon: Bookmark },
+      { to: "/question-bank", label: "Question Bank", icon: Database },
+      { to: "/trends", label: "5-Year PYQ Trends", icon: TrendingUp },
+    ],
+  },
+  {
+    id: "insights",
+    label: "Progress & More",
+    items: [
+      { to: "/analytics", label: "Analytics", icon: BarChart3 },
+      { to: "/history", label: "Test History", icon: History },
+      { to: "/feedback", label: "Beta Feedback", icon: MessageSquarePlus, badge: "BETA" },
+    ],
+  },
 ];
 
 // Module-level cache prevents refetching syllabus metadata on every single route transition
 let cachedSyllabusLabel = null;
 let syllabusFetchPromise = null;
 
+function NavItemLink({ to, label, icon: Icon, badge, onNavigate }) {
+  return (
+    <NavLink
+      to={to}
+      onClick={onNavigate}
+      className={({ isActive }) =>
+        `flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition ${
+          isActive
+            ? "bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 border-l-4 border-blue-800 dark:border-blue-400 pl-2"
+            : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+        }`
+      }
+    >
+      <span className="flex items-center gap-3 min-w-0">
+        <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+        <span className="truncate">{label}</span>
+      </span>
+      {badge && (
+        <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-[9px] font-bold shrink-0">
+          {badge}
+        </span>
+      )}
+    </NavLink>
+  );
+}
+
 function SidebarNav({ stream, syllabusTitle, user, onNavigate, onLogout, showClose }) {
+  const { pathname } = useLocation();
+  const [openGroups, setOpenGroups] = useState(() => {
+    const initial = { ai: false, revise: false, insights: false };
+    try {
+      const saved = JSON.parse(localStorage.getItem("gateprep_nav_groups") || "null");
+      if (saved && typeof saved === "object") Object.assign(initial, saved);
+    } catch {}
+    // Always keep the group containing the active route expanded
+    for (const grp of NAV_GROUPS) {
+      if (grp.items.some((it) => pathname === it.to || pathname.startsWith(`${it.to}/`))) {
+        initial[grp.id] = true;
+      }
+    }
+    return initial;
+  });
+
+  useEffect(() => {
+    for (const grp of NAV_GROUPS) {
+      if (grp.items.some((it) => pathname === it.to || pathname.startsWith(`${it.to}/`))) {
+        setOpenGroups((prev) => (prev[grp.id] ? prev : { ...prev, [grp.id]: true }));
+      }
+    }
+  }, [pathname]);
+
+  const toggleGroup = (id) => {
+    setOpenGroups((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      try {
+        localStorage.setItem("gateprep_nav_groups", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
   return (
     <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
       <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
@@ -93,36 +175,45 @@ function SidebarNav({ stream, syllabusTitle, user, onNavigate, onLogout, showClo
         </Link>
       </div>
 
-      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-3 py-3 space-y-1">
-        {[
-          ...NAV_ITEMS,
-          ...(user?.role === "admin"
-            ? [{ to: "/admin", label: "Admin Console", icon: ShieldCheck, badge: "ADM" }]
-            : []),
-        ].map(({ to, label, icon: Icon, badge }) => (
-          <NavLink
-            key={to}
-            to={to}
-            onClick={onNavigate}
-            className={({ isActive }) =>
-              `flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
-                isActive
-                  ? "bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 border-l-4 border-blue-800 dark:border-blue-400 pl-2"
-                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
-              }`
-            }
-          >
-            <span className="flex items-center gap-3 min-w-0">
-              <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="truncate">{label}</span>
-            </span>
-            {badge && (
-              <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-[9px] font-bold shrink-0">
-                {badge}
-              </span>
-            )}
-          </NavLink>
-        ))}
+      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+        <div className="space-y-0.5">
+          {CORE_NAV_ITEMS.map((item) => (
+            <NavItemLink key={item.to} {...item} onNavigate={onNavigate} />
+          ))}
+        </div>
+
+        {NAV_GROUPS.map((grp) => {
+          const isOpen = Boolean(openGroups[grp.id]);
+          return (
+            <div key={grp.id} className="space-y-0.5 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+              <button
+                type="button"
+                onClick={() => toggleGroup(grp.id)}
+                aria-expanded={isOpen}
+                className="w-full flex items-center justify-between px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition"
+              >
+                <span>{grp.label}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${isOpen ? "rotate-180" : ""}`}
+                  aria-hidden="true"
+                />
+              </button>
+              {isOpen && (
+                <div className="space-y-0.5">
+                  {grp.items.map((item) => (
+                    <NavItemLink key={item.to} {...item} onNavigate={onNavigate} />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {user?.role === "admin" && (
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80">
+            <NavItemLink to="/admin" label="Admin Console" icon={ShieldCheck} badge="ADM" onNavigate={onNavigate} />
+          </div>
+        )}
       </nav>
 
       <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
