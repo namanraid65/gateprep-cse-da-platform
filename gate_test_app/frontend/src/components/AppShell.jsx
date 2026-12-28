@@ -21,6 +21,7 @@ import {
   BrainCircuit,
   Bot,
   CalendarCheck2,
+  AlertTriangle,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
@@ -38,9 +39,10 @@ const NAV_ITEMS = [
   { to: "/custom-test", label: "Custom Test Generator", icon: SlidersHorizontal },
   { to: "/analytics", label: "Performance Analytics", icon: BarChart3 },
   { to: "/history", label: "Test History", icon: History },
+  { to: "/mistakes", label: "Mistake Notebook", icon: AlertTriangle },
   { to: "/bookmarks", label: "Bookmarked Questions", icon: Bookmark },
   { to: "/question-bank", label: "Question Bank", icon: Database },
-  { to: "/syllabus", label: "Syllabus Config", icon: Settings2 },
+  { to: "/syllabus", label: "Syllabus Tracker", icon: Settings2 },
 ];
 
 export default function AppShell({ children, title = "Dashboard" }) {
@@ -50,10 +52,12 @@ export default function AppShell({ children, title = "Dashboard" }) {
   const [syllabusTitle, setSyllabusTitle] = useState("GATE CSE 2027");
   const navigate = useNavigate();
 
+  const stream = "CS";
+
   useEffect(() => {
     let mounted = true;
     const fetchLabel = () => {
-      apiRequest("/questions/meta/syllabus?stream=CS")
+      apiRequest(`/questions/meta/syllabus?stream=${stream}`)
         .then((res) => {
           if (mounted && res?.syllabusTitle) setSyllabusTitle(res.syllabusTitle);
         })
@@ -65,7 +69,7 @@ export default function AppShell({ children, title = "Dashboard" }) {
       mounted = false;
       window.removeEventListener("gateprep-syllabus-updated", fetchLabel);
     };
-  }, []);
+  }, [stream]);
 
   const handleLogout = () => {
     logout();
@@ -80,7 +84,7 @@ export default function AppShell({ children, title = "Dashboard" }) {
         </div>
         <div>
           <div className="font-bold text-slate-900 dark:text-white leading-tight tracking-tight">GATEPrep</div>
-          <div className="text-[11px] font-medium text-blue-700 dark:text-blue-400">GATE CSE CBT Suite</div>
+          <div className="text-[11px] font-medium text-blue-700 dark:text-blue-400">GATE {stream} CBT Suite</div>
         </div>
       </div>
 
@@ -136,8 +140,8 @@ export default function AppShell({ children, title = "Dashboard" }) {
             )}
             <span className="truncate font-medium text-slate-800 dark:text-slate-200">{user?.name}</span>
           </div>
-          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold shrink-0">
-            {user?.targetStream || "CS"}
+          <span className="px-2 py-0.5 rounded bg-blue-900 text-white text-[10px] font-bold shrink-0">
+            GATE CSE
           </span>
         </div>
         <button

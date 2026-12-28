@@ -5,6 +5,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import { createApp } from "../src/app.js";
 import { Question } from "../src/models/Question.js";
 import { TestAttempt } from "../src/models/TestAttempt.js";
+import { User } from "../src/models/User.js";
 import { gradeItem } from "../src/services/gradingService.js";
 import { computeNegativeMarks } from "../src/services/testGeneratorService.js";
 import { setGoogleTokenVerifier } from "../src/routes/authRoutes.js";
@@ -12,6 +13,7 @@ import { setGoogleTokenVerifier } from "../src/routes/authRoutes.js";
 let mongod;
 let app;
 let token;
+let adminToken;
 let qMcq1;
 let qMcq2;
 let qMsq2;
@@ -106,6 +108,19 @@ beforeAll(async () => {
   });
   expect(reg.status).toBe(201);
   token = reg.body.token;
+
+  await request(app).post("/api/auth/register").send({
+    name: "Test Admin",
+    email: "admin@test.com",
+    password: "Password123",
+    targetStream: "CS",
+  });
+  await User.updateOne({ email: "admin@test.com" }, { $set: { role: "admin" } });
+  const adminLogin = await request(app).post("/api/auth/login").send({
+    email: "admin@test.com",
+    password: "Password123",
+  });
+  adminToken = adminLogin.body.token;
 });
 
 afterAll(async () => {
@@ -211,36 +226,44 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
     expect(dupSubmit.body.summary.marksObtained).toBe(reviewRes.body.attempt.summary.marksObtained);
   });
 
-  it("requires independent validation before AI-generated questions become test-eligible", async () => {
-    const createAi = await request(app)
+  it("requires admin role and independent validation before AI-generated questions become test-eligible", async () => {
+    const payload = {
+      streams: ["CS"],
+      sourceType: "AI_GENERATED",
+      subject: "Algorithms",
+      topic: "Dynamic Programming",
+      subtopic: "Optimal Substructure",
+      difficulty: "Medium",
+      qtype: "MCQ",
+      marks: 1,
+      stemHtml: "<p>Which two properties characterize problems solvable via Dynamic Programming?</p>",
+      options: {
+        A: { html: "Greedy choice and randomized partitioning" },
+        B: { html: "Optimal substructure and overlapping subproblems" },
+        C: { html: "NP-completeness and polynomial verification" },
+        D: { html: "Divide-and-conquer and disjoint subproblems" },
+      },
+      answerKey: "B",
+      explanationHtml: "<p>Dynamic programming caches solutions to overlapping subproblems while building globally optimal answers from optimal subproblem solutions.</p>",
+    };
+
+    const studentBlocked = await request(app)
       .post("/api/questions")
       .set("Authorization", `Bearer ${token}`)
-      .send({
-        streams: ["CS"],
-        sourceType: "AI_GENERATED",
-        subject: "Algorithms",
-        topic: "Dynamic Programming",
-        subtopic: "Optimal Substructure",
-        difficulty: "Medium",
-        qtype: "MCQ",
-        marks: 1,
-        stemHtml: "<p>Which two properties characterize problems solvable via Dynamic Programming?</p>",
-        options: {
-          A: { html: "Greedy choice and randomized partitioning" },
-          B: { html: "Optimal substructure and overlapping subproblems" },
-          C: { html: "NP-completeness and polynomial verification" },
-          D: { html: "Divide-and-conquer and disjoint subproblems" },
-        },
-        answerKey: "B",
-        explanationHtml: "<p>Dynamic programming caches solutions to overlapping subproblems while building globally optimal answers from optimal subproblem solutions.</p>",
-      });
+      .send(payload);
+    expect(studentBlocked.status).toBe(403);
+
+    const createAi = await request(app)
+      .post("/api/questions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send(payload);
     expect(createAi.status).toBe(201);
     expect(createAi.body.question.isValidated).toBe(false);
     expect(createAi.body.question.sourceType).toBe("AI_GENERATED");
 
     const valRes = await request(app)
       .post(`/api/questions/${createAi.body.question._id}/validate`)
-      .set("Authorization", `Bearer ${token}`)
+      .set("Authorization", `Bearer ${adminToken}`)
       .send({ notes: "Verified formula and distractors" });
     expect(valRes.status).toBe(200);
     expect(valRes.body.question.isValidated).toBe(true);
@@ -404,14 +427,46 @@ describe("AI/ML Adaptive Engine, RAG Tutor, Study Planner & Graceful Fallback", 
       expect(startAdaptive.status).toBe(201);
       expect(startAdaptive.body.questionCount).toBeGreaterThan(0);
 
-      // 3. AI GATE Tutor + History
+      // 3. AI GATE Tutor + Hint-First + Practice Gen + Misconception + Report + History
+      const ctxRes = await request(app)
+        .get("/api/ai/tutor/context?stream=CS")
+        .set("Authorization", `Bearer ${token}`);
+      expect(ctxRes.status).toBe(200);
+      expect(ctxRes.body.context.stream).toBe("CS");
+
       const tutorRes = await request(app)
         .post("/api/ai/tutor/ask")
         .set("Authorization", `Bearer ${token}`)
-        .send({ question: "Worst case complexity of QuickSort and BCNF rule", subject: "Algorithms" });
+        .send({ question: "Why are CFLs not closed under intersection and complement?", subject: "Theory of Computation", mode: "explain" });
       expect(tutorRes.status).toBe(200);
       expect(tutorRes.body.interactionId).toBeTruthy();
       expect(tutorRes.body.answer.length).toBeGreaterThan(20);
+      expect(tutorRes.body.misconceptions.length).toBeGreaterThan(0);
+
+      const hintRes = await request(app)
+        .post("/api/ai/tutor/ask")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ question: "How does QuickSort worst case happen?", subject: "Algorithms", mode: "hint_first" });
+      expect(hintRes.status).toBe(200);
+      expect(hintRes.body.mode).toBe("hint_first");
+      expect(hintRes.body.hints.length).toBeGreaterThanOrEqual(2);
+
+      const practiceGenRes = await request(app)
+        .post("/api/ai/tutor/ask")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ question: "Give me a QuickSort practice question", subject: "Algorithms", mode: "practice_question" });
+      expect(practiceGenRes.status).toBe(200);
+      expect(practiceGenRes.body.practice_question).toBeTruthy();
+      expect(practiceGenRes.body.practice_question.isOfficialPyq).toBe(
+        practiceGenRes.body.practice_question.sourceType === "PYQ"
+      );
+
+      const reportRes = await request(app)
+        .post(`/api/ai/tutor/${tutorRes.body.interactionId}/report`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ reason: "Wrong Formula", notes: "Test feedback flag" });
+      expect(reportRes.status).toBe(200);
+      expect(reportRes.body.reported).toBe(true);
 
       const histRes = await request(app)
         .get("/api/ai/tutor/history")
@@ -443,6 +498,44 @@ describe("AI/ML Adaptive Engine, RAG Tutor, Study Planner & Graceful Fallback", 
         .send({ query: "QuickSort BCNF" });
       expect(searchRes.status).toBe(200);
       expect(Array.isArray(searchRes.body.results)).toBe(true);
+
+      // Conceptual doubt regression check: "what is lu decomposition" must match LU Decomposition note & question, NEVER random logic items
+      await Question.create({
+        uid: "TEST|LU1",
+        streams: ["CS"],
+        sourceType: "PYQ",
+        isValidated: true,
+        year: 2022,
+        subject: "Engineering Mathematics",
+        topic: "Linear Algebra",
+        subtopic: "LU Decomposition",
+        difficulty: "Medium",
+        qtype: "NAT",
+        marks: 2,
+        stemHtml: "<p>In the LU decomposition of A, if U has diagonal 1, find l_22.</p>",
+        answerKey: "5",
+        explanationHtml:
+          '<div class="exp-detailed"><div class="exp-section"><div class="exp-label">Concept &amp; Key Idea</div><p>In Crout LU decomposition A = LU, L is lower triangular and U is unit upper triangular.</p></div></div>',
+      });
+
+      const luSearchRes = await request(app)
+        .post("/api/ai/recommendations/search")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ query: "what is lu decomposition" });
+      expect(luSearchRes.status).toBe(200);
+      expect(luSearchRes.body.results.length).toBeGreaterThan(0);
+      expect(luSearchRes.body.results[0].uid).toBe("TEST|LU1");
+
+      const luTutorRes = await request(app)
+        .post("/api/ai/tutor/ask")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ question: "what is lu decomposition", mode: "explain" });
+      expect(luTutorRes.status).toBe(200);
+      expect(luTutorRes.body.answer).toContain("1. Concept & Key Idea");
+      expect(luTutorRes.body.answer).toContain("LU Decomposition");
+      expect(luTutorRes.body.answer).toContain("Doolittle");
+      expect(luTutorRes.body.retrieved_context[0].uid).toBe("NOTE|EM|LU");
+      expect(luTutorRes.body.retrieved_context.some((c) => c.uid === "TEST|LU1")).toBe(true);
     } finally {
       if (prevMlUrl === undefined) delete process.env.ML_SERVICE_URL;
       else process.env.ML_SERVICE_URL = prevMlUrl;
@@ -491,9 +584,15 @@ describe("Dynamic Yearly Syllabus & Out-of-Syllabus Exclusion", () => {
     const updatedSubjects = cfgRes.body.config.subjects.map((s) =>
       s.name === "Databases" ? { ...s, enabled: false } : s
     );
-    const putRes = await request(app)
+    const studentPutBlocked = await request(app)
       .put("/api/questions/meta/syllabus-config")
       .set("Authorization", `Bearer ${token}`)
+      .send({ examYear: 2028, title: "GATE CSE 2028", subjects: updatedSubjects });
+    expect(studentPutBlocked.status).toBe(403);
+
+    const putRes = await request(app)
+      .put("/api/questions/meta/syllabus-config")
+      .set("Authorization", `Bearer ${adminToken}`)
       .send({ examYear: 2028, title: "GATE CSE 2028", subjects: updatedSubjects });
     expect(putRes.status).toBe(200);
 
@@ -507,7 +606,7 @@ describe("Dynamic Yearly Syllabus & Out-of-Syllabus Exclusion", () => {
 
     const resetRes = await request(app)
       .post("/api/questions/meta/syllabus-config/reset")
-      .set("Authorization", `Bearer ${token}`);
+      .set("Authorization", `Bearer ${adminToken}`);
     expect(resetRes.status).toBe(200);
     expect(resetRes.body.config.examYear).toBe(2027);
 

@@ -41,6 +41,7 @@ const detailedResultSchema = new mongoose.Schema(
     negativeDeducted: { type: Number, default: 0 },
     userAnswerDisplay: { type: String, default: "" },
     correctAnswerDisplay: { type: String, default: "" },
+    timeSpentSeconds: { type: Number, default: 0 },
   },
   { _id: false }
 );
@@ -110,6 +111,8 @@ const testAttemptSchema = new mongoose.Schema(
       timeTakenSeconds: { type: Number, default: 0 },
       subjectStats: { type: mongoose.Schema.Types.Mixed, default: [] },
       topicStats: { type: mongoose.Schema.Types.Mixed, default: [] },
+      qtypeStats: { type: mongoose.Schema.Types.Mixed, default: [] },
+      difficultyStats: { type: mongoose.Schema.Types.Mixed, default: [] },
     },
     detailedResults: { type: [detailedResultSchema], default: [] },
   },

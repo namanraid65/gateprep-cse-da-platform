@@ -7,6 +7,8 @@ import mongoose from "mongoose";
 const aiInteractionSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    stream: { type: String, enum: ["CS", "DA"], default: "CS" },
+    mode: { type: String, default: "explain" },
     subject: { type: String, default: "" },
     topic: { type: String, default: "" },
     prompt: { type: String, required: true },
@@ -16,6 +18,10 @@ const aiInteractionSchema = new mongoose.Schema(
     embeddingBackend: { type: String, default: "sentence-transformers" },
     retrievedContext: { type: [mongoose.Schema.Types.Mixed], default: [] },
     helpfulRating: { type: Number, enum: [1, 2, 3, 4, 5, null], default: null },
+    reportedIncorrect: { type: Boolean, default: false, index: true },
+    reportReason: { type: String, default: "" },
+    reportNotes: { type: String, default: "" },
+    reportedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

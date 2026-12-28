@@ -9,13 +9,21 @@ import {
   Flame,
   UserCheck,
   SlidersHorizontal,
+  Plus,
+  Trash2,
+  CalendarClock,
+  AlertTriangle,
 } from "lucide-react";
 import AppShell from "../components/AppShell";
 import { apiRequest } from "../utils/api";
+import { useAuth } from "../context/AuthContext";
 
 export default function StudyPlannerPage() {
+  const { user } = useAuth();
+  const stream = "CS";
   const navigate = useNavigate();
   const [plan, setPlan] = useState(null);
+  const [todayOverview, setTodayOverview] = useState(null);
   const [syllabusSubjects, setSyllabusSubjects] = useState([]);
   const [days, setDays] = useState(14);
   const [dailyMinutes, setDailyMinutes] = useState(90);
@@ -29,19 +37,36 @@ export default function StudyPlannerPage() {
   const [showConfidenceGrid, setShowConfidenceGrid] = useState(true);
   const [selectedMonth, setSelectedMonth] = useState(1);
   const [showAllFocus, setShowAllFocus] = useState(false);
+  const [taskFilter, setTaskFilter] = useState("ALL"); // ALL | PENDING | COMPLETED
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualForm, setManualForm] = useState({
+    subject: "",
+    topic: "",
+    title: "",
+    activityType: "CONCEPT_REVIEW",
+    scheduledDate: new Date().toISOString().slice(0, 10),
+    estimatedMinutes: 40,
+    reason: "",
+  });
+  const [rescheduling, setRescheduling] = useState(false);
+  const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    setLoading(true);
     Promise.all([
-      apiRequest("/ai/study-plan").catch(() => null),
-      apiRequest("/questions/meta/syllabus?stream=CS").catch(() => null),
+      apiRequest(`/ai/study-plan?stream=${stream}`).catch(() => null),
+      apiRequest(`/questions/meta/syllabus?stream=${stream}`).catch(() => null),
     ])
       .then(([res, syl]) => {
         if (syl?.syllabus) {
-          setSyllabusSubjects(syl.syllabus.map((s) => s.subject));
+          const names = syl.syllabus.map((s) => s.subject);
+          setSyllabusSubjects(names);
+          setManualForm((prev) => ({ ...prev, subject: prev.subject || names[0] || "Algorithms" }));
         }
+        if (res?.todayOverview) setTodayOverview(res.todayOverview);
         if (res?.plan) {
           setPlan(res.plan);
           if (res.plan.durationDays) setDays(res.plan.durationDays);
@@ -60,10 +85,12 @@ export default function StudyPlannerPage() {
             setSubjectConfidence(pref.subjectConfidence);
           }
           if (pref.strategy) setStrategy(pref.strategy);
+        } else {
+          setPlan(null);
         }
       })
       .finally(() => setLoading(false));
-  }, []);
+  }, [stream]);
 
   const togglePrioritySubject = (subj) => {
     setPrioritySubjects((prev) =>
@@ -120,10 +147,12 @@ export default function StudyPlannerPage() {
   const generatePlan = async () => {
     setGenerating(true);
     setError("");
+    setNotice("");
     try {
       const res = await apiRequest("/ai/study-plan/generate", {
         method: "POST",
         body: {
+          stream,
           days: Number(days),
           dailyMinutes: computedDailyMinutes,
           studyDaysPerWeek: Number(studyDaysPerWeek),
@@ -133,11 +162,65 @@ export default function StudyPlannerPage() {
         },
       });
       setPlan(res.plan);
+      if (res.todayOverview) setTodayOverview(res.todayOverview);
       setSelectedMonth(1);
     } catch (err) {
       setError(err.message || "Could not generate study plan");
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleRescheduleMissed = async () => {
+    if (!plan) return;
+    setRescheduling(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await apiRequest(`/ai/study-plan/${plan._id}/reschedule`, { method: "POST" });
+      setPlan(res.plan);
+      setTodayOverview((prev) => (prev ? { ...prev, missedTasksCount: 0, missedTasks: [] } : prev));
+      setNotice(
+        res.rescheduledCount > 0
+          ? `Intelligently rescheduled ${res.rescheduledCount} missed task(s) across upcoming days within your ${plan.dailyMinutes}m/day cap.`
+          : "No missed past tasks needed rescheduling."
+      );
+    } catch (err) {
+      setError(err.message || "Could not reschedule missed tasks");
+    } finally {
+      setRescheduling(false);
+    }
+  };
+
+  const handleAddManualTask = async (e) => {
+    e.preventDefault();
+    if (!plan) return;
+    setError("");
+    setNotice("");
+    try {
+      const res = await apiRequest(`/ai/study-plan/${plan._id}/task`, {
+        method: "POST",
+        body: {
+          ...manualForm,
+          estimatedMinutes: Number(manualForm.estimatedMinutes) || 40,
+        },
+      });
+      setPlan(res.plan);
+      setManualForm((p) => ({ ...p, topic: "", title: "", reason: "" }));
+      setManualOpen(false);
+      setNotice("Manual study task added to your schedule!");
+    } catch (err) {
+      setError(err.message || "Could not add manual task");
+    }
+  };
+
+  const handleDeleteTask = async (taskId) => {
+    if (!plan) return;
+    try {
+      const res = await apiRequest(`/ai/study-plan/${plan._id}/task/${taskId}`, { method: "DELETE" });
+      setPlan(res.plan);
+    } catch (err) {
+      setError(err.message || "Could not remove task");
     }
   };
 
@@ -161,7 +244,7 @@ export default function StudyPlannerPage() {
         method: "POST",
         body: {
           mode: isAll ? "ADAPTIVE" : "TOPIC",
-          stream: "CS",
+          stream,
           subjects: isAll ? [] : [task.subject],
           topics: isAll ? [] : [task.topic],
           questionCount: 10,
@@ -493,6 +576,33 @@ export default function StudyPlannerPage() {
             {error}
           </div>
         )}
+        {notice && (
+          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" /> {notice}
+          </div>
+        )}
+
+        {plan && (todayOverview?.missedTasksCount > 0 || (plan.tasks || []).some((t) => !t.completed && t.scheduledDate && t.scheduledDate < new Date().toISOString().slice(0, 10))) && (
+          <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+              <div>
+                <div className="font-bold text-amber-900 dark:text-amber-300">Missed Study Tasks Detected</div>
+                <div className="text-slate-600 dark:text-slate-300">
+                  We can automatically shift missed tasks into upcoming available slots without overloading your {plan.dailyMinutes}m/day cap.
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={rescheduling}
+              onClick={handleRescheduleMissed}
+              className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold flex items-center gap-1.5 shrink-0"
+            >
+              <CalendarClock className="w-3.5 h-3.5" /> {rescheduling ? "Rescheduling..." : "Reschedule Missed Tasks"}
+            </button>
+          </div>
+        )}
 
         {loading ? (
           <div className="py-12 text-center text-sm text-slate-500">Loading study plan...</div>
@@ -617,11 +727,101 @@ export default function StudyPlannerPage() {
               </div>
             )}
 
+            {/* Manual Task & Filter Controls */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    { id: "ALL", label: `All Tasks (${totalTasks})` },
+                    { id: "PENDING", label: `Pending (${totalTasks - completedTasks})` },
+                    { id: "COMPLETED", label: `Completed (${completedTasks})` },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setTaskFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                        taskFilter === f.id
+                          ? "bg-blue-900 text-white"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setManualOpen((v) => !v)}
+                  className="px-3.5 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-600 text-white text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Manual Task
+                </button>
+              </div>
+
+              {manualOpen && (
+                <form onSubmit={handleAddManualTask} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800 text-xs">
+                  <select
+                    value={manualForm.subject}
+                    onChange={(e) => setManualForm((p) => ({ ...p, subject: e.target.value }))}
+                    className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                  >
+                    {(syllabusSubjects.length ? syllabusSubjects : ["Algorithms", "Operating System", "Databases"]).map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                  <input
+                    required
+                    value={manualForm.topic}
+                    onChange={(e) => setManualForm((p) => ({ ...p, topic: e.target.value }))}
+                    placeholder="Topic / Subtopic (e.g. BCNF)"
+                    className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                  />
+                  <input
+                    required
+                    value={manualForm.title}
+                    onChange={(e) => setManualForm((p) => ({ ...p, title: e.target.value }))}
+                    placeholder="Task title (e.g. Solve 15 BCNF PYQs)"
+                    className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="date"
+                      value={manualForm.scheduledDate}
+                      onChange={(e) => setManualForm((p) => ({ ...p, scheduledDate: e.target.value }))}
+                      className="flex-1 px-2 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                    />
+                    <input
+                      type="number"
+                      min={10}
+                      max={240}
+                      value={manualForm.estimatedMinutes}
+                      onChange={(e) => setManualForm((p) => ({ ...p, estimatedMinutes: e.target.value }))}
+                      title="Duration in minutes"
+                      className="w-16 px-2 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-center"
+                    />
+                  </div>
+                  <input
+                    value={manualForm.reason}
+                    onChange={(e) => setManualForm((p) => ({ ...p, reason: e.target.value }))}
+                    placeholder="Why / Note (optional)"
+                    className="sm:col-span-2 lg:col-span-3 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                  />
+                  <button type="submit" className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold">
+                    Save Manual Task
+                  </button>
+                </form>
+              )}
+            </div>
+
             {/* Schedule Tasks Grouped Day-by-Day (strictly capped to dailyMinutes & <= 2-3 topics/day) */}
             <div className="space-y-4">
               {Object.entries(
                 (plan.tasks || [])
                   .filter((t) => {
+                    if (taskFilter === "PENDING" && t.completed) return false;
+                    if (taskFilter === "COMPLETED" && !t.completed) return false;
                     if ((plan.durationDays || 0) <= 30) return true;
                     const sDay = (selectedMonth - 1) * 30 + 1;
                     const eDay = selectedMonth * 30;
@@ -682,6 +882,21 @@ export default function StudyPlannerPage() {
                                   <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold">
                                     {task.activityType.replace(/_/g, " ")}
                                   </span>
+                                  {task.revisionStage && (
+                                    <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 font-bold">
+                                      {task.revisionStage.replace("_", " ")}
+                                    </span>
+                                  )}
+                                  {task.rescheduledFromDate && (
+                                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">
+                                      Rescheduled ({task.rescheduledFromDate})
+                                    </span>
+                                  )}
+                                  {task.mistakeCount > 0 && (
+                                    <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">
+                                      {task.mistakeCount} Mistakes
+                                    </span>
+                                  )}
                                   <span className="text-slate-500">
                                     {task.targetDifficulty} · {task.estimatedMinutes} mins
                                   </span>
@@ -695,6 +910,11 @@ export default function StudyPlannerPage() {
                                 <div className={`font-bold text-sm ${task.completed ? "line-through text-slate-500" : ""}`}>
                                   {task.title}
                                 </div>
+                                {task.reason && (
+                                  <div className="text-[11px] text-slate-500">
+                                    <strong>Why:</strong> {task.reason}
+                                  </div>
+                                )}
                                 {task.recommendedQuestions?.length > 0 && (
                                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                                     <span>Recommended PYQs:</span>
@@ -708,13 +928,25 @@ export default function StudyPlannerPage() {
                               </div>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => launchTopicDrill(task)}
-                              className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-blue-800 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
-                            >
-                              <Play className="w-3.5 h-3.5" /> Start Drill
-                            </button>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {task.source === "MANUAL" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTask(task.taskId)}
+                                  title="Delete manual task"
+                                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => launchTopicDrill(task)}
+                                className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-blue-800 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
+                              >
+                                <Play className="w-3.5 h-3.5" /> Start Drill
+                              </button>
+                            </div>
                           </div>
                         ))}
                       </div>

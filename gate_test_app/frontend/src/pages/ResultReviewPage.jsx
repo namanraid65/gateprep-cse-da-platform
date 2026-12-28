@@ -41,11 +41,21 @@ export default function ResultReviewPage() {
   }, [attemptId]);
 
   const toggleBookmark = async (questionId) => {
-    const res = await apiRequest(`/questions/${questionId}/bookmark`, { method: "POST" });
-    setData((prev) => ({
-      ...prev,
-      items: prev.items.map((it) => (it.question?._id === questionId ? { ...it, bookmarked: res.bookmarked } : it)),
-    }));
+    try {
+      const res = await apiRequest(`/questions/${questionId}/bookmark`, { method: "POST" });
+      if (res.bookmarked) {
+        await apiRequest("/mistakes/bookmark", {
+          method: "POST",
+          body: { questionId, stream: data?.attempt?.stream || "CS" },
+        }).catch(() => {});
+      }
+      setData((prev) => ({
+        ...prev,
+        items: prev.items.map((it) => (it.question?._id === questionId ? { ...it, bookmarked: res.bookmarked } : it)),
+      }));
+    } catch (err) {
+      setError(err.message || "Failed to toggle bookmark");
+    }
   };
 
   const filteredItems = useMemo(() => {
@@ -133,7 +143,81 @@ export default function ResultReviewPage() {
           </div>
         </div>
 
-        {/* Subject & Status Charts */}
+        {/* Subject, Question-Type, Difficulty & Per-Question Time Analysis */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Subject-wise Marks */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+            <h3 className="font-bold text-sm">Subject-Wise Marks</h3>
+            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              {(sm.subjectStats || []).map((s) => (
+                <div key={s.subject} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate">{s.subject}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {s.correct}✓ · {s.incorrect}✗ · {s.total} Qs · {s.timeSpentSeconds || 0}s
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-bold text-blue-900 dark:text-blue-300">
+                      {s.marksObtained} / {s.maxMarks}M
+                    </div>
+                    <div className="text-[10px] text-slate-500">{s.accuracy}% acc</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Question-Type Performance (MCQ / MSQ / NAT) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+            <h3 className="font-bold text-sm">Question-Type Performance</h3>
+            <div className="space-y-2.5">
+              {(sm.qtypeStats || []).map((qt) => (
+                <div key={qt.qtype} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-blue-900 dark:text-blue-300">{qt.qtype} ({qt.total} Qs)</span>
+                    <span className="font-bold">{qt.marksObtained} / {qt.maxMarks}M</span>
+                  </div>
+                  <div className="flex flex-wrap justify-between text-[11px] text-slate-500">
+                    <span>{qt.correct}✓ · {qt.incorrect}✗ · {qt.accuracy}% acc</span>
+                    <span>Avg {qt.avgTimePerQ}s/Q {qt.negativeDeducted > 0 ? `· -${qt.negativeDeducted}M` : ""}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Difficulty-Wise Performance (Easy / Medium / Hard) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+            <h3 className="font-bold text-sm">Difficulty-Wise Performance</h3>
+            <div className="space-y-2.5">
+              {(sm.difficultyStats || []).map((df) => (
+                <div key={df.difficulty} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span
+                      className={`font-bold ${
+                        df.difficulty === "Easy"
+                          ? "text-emerald-700 dark:text-emerald-400"
+                          : df.difficulty === "Hard"
+                          ? "text-rose-700 dark:text-rose-400"
+                          : "text-amber-700 dark:text-amber-400"
+                      }`}
+                    >
+                      {df.difficulty} ({df.total} Qs)
+                    </span>
+                    <span className="font-bold">{df.marksObtained} / {df.maxMarks}M</span>
+                  </div>
+                  <div className="flex justify-between text-[11px] text-slate-500">
+                    <span>{df.correct}✓ · {df.incorrect}✗ · {df.accuracy}% acc</span>
+                    <span>Avg {df.avgTimePerQ}s/Q</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Per-Question Time Spent + Topic & Response Charts */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
             <h3 className="font-bold text-sm mb-3">Topic-Wise Marks &amp; Accuracy</h3>
@@ -183,6 +267,29 @@ export default function ResultReviewPage() {
             </div>
           </div>
         </div>
+
+        {/* Time Spent Per Question Chart */}
+        {data.items?.length > 0 && (
+          <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+            <h3 className="font-bold text-sm mb-3">Time Spent Per Question (Seconds)</h3>
+            <div className="h-52 min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={data.items.map((it) => ({
+                    q: `Q${it.order}`,
+                    sec: it.timeSpentSeconds || 0,
+                  }))}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="q" tick={{ fontSize: 10 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="sec" name="Seconds" fill="#0f766e" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
 
         {/* Detailed Question-by-Question Review */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
@@ -245,6 +352,14 @@ export default function ResultReviewPage() {
                     <div className="flex items-center gap-3">
                       <span className="text-[11px] text-slate-500">Time: {it.timeSpentSeconds || 0}s</span>
                       {statusIcon}
+                      {q?.uid && (
+                        <Link
+                          to={`/ai-tutor?uid=${encodeURIComponent(q.uid)}&wrong=${encodeURIComponent(rv?.userAnswerDisplay || "")}&subject=${encodeURIComponent(q.subject || "")}&topic=${encodeURIComponent(q.subtopic || q.topic || "")}`}
+                          className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-100"
+                        >
+                          Ask AI Tutor
+                        </Link>
+                      )}
                       <button onClick={() => toggleBookmark(q._id)} className="text-slate-400 hover:text-amber-500">
                         <Bookmark className={`w-4 h-4 ${it.bookmarked ? "fill-amber-500 text-amber-500" : ""}`} />
                       </button>

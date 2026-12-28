@@ -8,12 +8,14 @@ import { AiInteraction } from "../models/AiInteraction.js";
 import {
   askAiTutor,
   buildStudentMlProfile,
+  buildStudentTutorContext,
   generateStudyPlanFromMl,
   getMlHealthAndMetrics,
   predictQuestionPerformance,
   selectAdaptiveQuestions,
   semanticQuestionSearch,
 } from "../services/mlClientService.js";
+import { buildDailyStudyOverview, rescheduleMissedTasks } from "../services/studyPlanService.js";
 
 const router = express.Router();
 
@@ -142,6 +144,10 @@ router.post("/adaptive-preview", requireAuth, async (req, res, next) => {
 // 4. Smart Question Recommendations (Weak areas + NLP semantic search)
 router.get("/recommendations", requireAuth, async (req, res, next) => {
   try {
+    if (req.query.stream && req.query.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
     const profile = await buildStudentMlProfile(req.user._id);
     const weakest = [...profile.topic_performance]
       .sort((a, b) => a.accuracy - b.accuracy)
@@ -154,6 +160,7 @@ router.get("/recommendations", requireAuth, async (req, res, next) => {
     const { results, embeddingBackend, fallback } = await semanticQuestionSearch({
       query,
       topK: 8,
+      stream,
     });
 
     res.json({
@@ -169,13 +176,18 @@ router.get("/recommendations", requireAuth, async (req, res, next) => {
 
 router.post("/recommendations/search", requireAuth, async (req, res, next) => {
   try {
-    const { query, subject = null, topK = 8 } = req.body || {};
+    const { query, subject = null, topK = 8, stream: reqStream } = req.body || {};
+    if (reqStream && reqStream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
     if (!query || typeof query !== "string" || query.trim().length < 2) {
       return res.status(400).json({ error: "Search query must be at least 2 characters" });
     }
     const { results, embeddingBackend, fallback } = await semanticQuestionSearch({
       query: query.trim(),
       subject: subject || null,
+      stream,
       topK: Math.min(20, Math.max(1, Number(topK) || 8)),
     });
 
@@ -204,12 +216,29 @@ router.post("/recommendations/search", requireAuth, async (req, res, next) => {
   }
 });
 
-// 5. AI GATE Tutor (RAG + LLM with persistent AI_INTERACTION log)
+// 5. AI GATE Tutor (RAG + Personalized Student Context + Practice Gen + Answer Reporting)
 const tutorSchema = z.object({
   question: z.string().min(3).max(2000),
   subject: z.string().optional().nullable(),
   topic: z.string().optional().nullable(),
   topK: z.number().int().min(1).max(8).optional().default(5),
+  mode: z.enum(["explain", "hint_first", "pyq_walkthrough", "practice_question", "diagnose_mistake"]).optional().default("explain"),
+  stream: z.enum(["CS"]).optional(),
+  questionUid: z.string().optional().nullable(),
+  userWrongAnswer: z.string().optional().nullable(),
+});
+
+router.get("/tutor/context", requireAuth, async (req, res, next) => {
+  try {
+    if (req.query.stream && req.query.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
+    const context = await buildStudentTutorContext(req.user._id, stream);
+    res.json({ context });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post("/tutor/ask", requireAuth, async (req, res, next) => {
@@ -218,11 +247,24 @@ router.post("/tutor/ask", requireAuth, async (req, res, next) => {
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || "Please enter a valid GATE doubt" });
     }
-    const { question, subject, topic, topK } = parsed.data;
-    const result = await askAiTutor({ question, subject, topic, topK });
+    const { question, subject, topic, topK, mode, questionUid, userWrongAnswer } = parsed.data;
+    const stream = "CS";
+    const result = await askAiTutor({
+      userId: req.user._id,
+      question,
+      subject,
+      topic,
+      topK,
+      mode,
+      stream,
+      questionUid,
+      userWrongAnswer,
+    });
 
     const interaction = await AiInteraction.create({
       userId: req.user._id,
+      stream,
+      mode,
       subject: subject || "",
       topic: topic || "",
       prompt: question,
@@ -237,6 +279,56 @@ router.post("/tutor/ask", requireAuth, async (req, res, next) => {
       interactionId: interaction._id,
       ...result,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const reportSchema = z.object({
+  reason: z.enum(["Wrong Formula", "Wrong Calculation", "Misleading Distractor Explanation", "Off-Topic", "Other"]),
+  notes: z.string().max(600).optional().default(""),
+});
+
+router.post("/tutor/:interactionId/report", requireAuth, async (req, res, next) => {
+  try {
+    const parsed = reportSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid report payload" });
+    }
+    const interaction = await AiInteraction.findOneAndUpdate(
+      { _id: req.params.interactionId, userId: req.user._id },
+      {
+        $set: {
+          reportedIncorrect: true,
+          reportReason: parsed.data.reason,
+          reportNotes: parsed.data.notes,
+          reportedAt: new Date(),
+        },
+      },
+      { new: true }
+    );
+    if (!interaction) {
+      return res.status(404).json({ error: "AI interaction record not found" });
+    }
+    res.json({ reported: true, interactionId: interaction._id, reason: interaction.reportReason });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch("/tutor/:interactionId/rate", requireAuth, async (req, res, next) => {
+  try {
+    const rating = Number(req.body?.rating);
+    if (![1, 2, 3, 4, 5].includes(rating)) {
+      return res.status(400).json({ error: "Rating must be 1 to 5" });
+    }
+    const interaction = await AiInteraction.findOneAndUpdate(
+      { _id: req.params.interactionId, userId: req.user._id },
+      { $set: { helpfulRating: rating } },
+      { new: true }
+    );
+    if (!interaction) return res.status(404).json({ error: "AI interaction record not found" });
+    res.json({ rated: true, helpfulRating: interaction.helpfulRating });
   } catch (err) {
     next(err);
   }
@@ -266,10 +358,28 @@ router.get("/tutor/history", requireAuth, async (req, res, next) => {
 // 6. Personalized Spaced-Repetition Study Planner
 router.get("/study-plan", requireAuth, async (req, res, next) => {
   try {
-    const plan = await StudyPlan.findOne({ userId: req.user._id, status: "ACTIVE" })
-      .sort({ createdAt: -1 })
-      .lean();
-    res.json({ plan });
+    if (req.query.stream && req.query.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
+    const plan =
+      (await StudyPlan.findOne({ userId: req.user._id, stream, status: "ACTIVE" }).sort({ createdAt: -1 }).lean()) ||
+      (await StudyPlan.findOne({ userId: req.user._id, status: "ACTIVE" }).sort({ createdAt: -1 }).lean());
+    const todayOverview = await buildDailyStudyOverview(req.user._id, stream);
+    res.json({ plan, todayOverview });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/study-plan/today", requireAuth, async (req, res, next) => {
+  try {
+    if (req.query.stream && req.query.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
+    const todayOverview = await buildDailyStudyOverview(req.user._id, stream);
+    res.json(todayOverview);
   } catch (err) {
     next(err);
   }
@@ -277,6 +387,10 @@ router.get("/study-plan", requireAuth, async (req, res, next) => {
 
 router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
   try {
+    if (req.body?.stream && req.body.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
     const days = Math.min(365, Math.max(7, Number(req.body?.days) || 14));
     const dailyMinutes = Math.min(600, Math.max(30, Number(req.body?.dailyMinutes) || 90));
     const studyDaysPerWeek = Math.min(7, Math.max(5, Number(req.body?.studyDaysPerWeek) || 7));
@@ -287,6 +401,7 @@ router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
 
     const generated = await generateStudyPlanFromMl({
       userId: req.user._id,
+      stream,
       days,
       dailyMinutes,
       studyDaysPerWeek,
@@ -295,7 +410,7 @@ router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
       strategy,
     });
 
-    // Archive older active plans for this user
+    // Archive older active plans for this user + stream
     await StudyPlan.updateMany({ userId: req.user._id, status: "ACTIVE" }, { $set: { status: "ARCHIVED" } });
 
     const horizonLabel =
@@ -307,7 +422,8 @@ router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
 
     const plan = await StudyPlan.create({
       userId: req.user._id,
-      title: `${horizonLabel} ${customLabel}GATE Plan (${dailyMinutes}m/day · ${weeklyHrs}h/wk)`,
+      stream,
+      title: `${horizonLabel} ${customLabel}GATE ${stream} Plan (${dailyMinutes}m/day · ${weeklyHrs}h/wk)`,
       durationDays: generated.duration_days,
       dailyMinutes: generated.daily_minutes,
       estimatedMarksCoverage: generated.estimated_marks_coverage || 0,
@@ -326,7 +442,11 @@ router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
         appearancePct: t.appearance_pct || 0,
         potentialGain: t.potential_gain || 0,
         activityType: t.activity_type,
+        revisionStage: t.revision_stage || "INITIAL",
         title: t.title,
+        reason: t.reason || "Recommended by GATE ROI & spaced-repetition scheduler",
+        source: "AUTO",
+        mistakeCount: t.mistake_count || 0,
         targetDifficulty: t.target_difficulty,
         estimatedMinutes: t.estimated_minutes,
         recommendedQuestions: t.recommended_questions || [],
@@ -335,7 +455,61 @@ router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
       status: "ACTIVE",
     });
 
-    res.status(201).json({ plan, fallback: Boolean(generated.fallback) });
+    const todayOverview = await buildDailyStudyOverview(req.user._id, stream);
+    res.status(201).json({ plan, todayOverview, fallback: Boolean(generated.fallback) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Add a manual study task to an active StudyPlan
+const manualTaskSchema = z.object({
+  subject: z.string().min(2).max(100),
+  topic: z.string().min(2).max(150),
+  title: z.string().min(3).max(180),
+  activityType: z.enum(["CONCEPT_REVIEW", "TIMED_DRILL", "SPACED_REVISION", "MOCK_CHECKPOINT", "MIXED_PRACTICE"]).optional().default("CONCEPT_REVIEW"),
+  scheduledDate: z.string().optional(),
+  estimatedMinutes: z.number().int().min(10).max(240).optional().default(40),
+  targetDifficulty: z.enum(["Easy", "Medium", "Hard"]).optional().default("Medium"),
+  reason: z.string().max(300).optional().default("Manually added by student"),
+});
+
+router.post("/study-plan/:planId/task", requireAuth, async (req, res, next) => {
+  try {
+    const plan = await StudyPlan.findOne({ _id: req.params.planId, userId: req.user._id });
+    if (!plan) return res.status(404).json({ error: "Study plan not found" });
+
+    const parsed = manualTaskSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid manual task payload" });
+    }
+    const d = parsed.data;
+    const targetIso = d.scheduledDate || new Date().toISOString().slice(0, 10);
+    const baseIso = plan.tasks.map((t) => t.scheduledDate).filter(Boolean).sort()[0] || targetIso;
+    const diffDays = Math.round(
+      (new Date(`${targetIso}T00:00:00.000Z`).getTime() - new Date(`${baseIso}T00:00:00.000Z`).getTime()) / 86400000
+    );
+    const dayNum = Math.max(1, diffDays + 1);
+    const taskId = `manual_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+
+    plan.tasks.push({
+      taskId,
+      day: dayNum,
+      scheduledDate: targetIso,
+      subject: d.subject.trim(),
+      topic: d.topic.trim(),
+      activityType: d.activityType,
+      revisionStage: "MANUAL",
+      title: d.title.trim(),
+      reason: d.reason.trim() || "Manually scheduled study task",
+      source: "MANUAL",
+      targetDifficulty: d.targetDifficulty,
+      estimatedMinutes: d.estimatedMinutes,
+      completed: false,
+    });
+    plan.tasks.sort((a, b) => (a.day || 0) - (b.day || 0));
+    await plan.save();
+    res.status(201).json({ plan, addedTaskId: taskId });
   } catch (err) {
     next(err);
   }
@@ -349,11 +523,70 @@ router.patch("/study-plan/:planId/task/:taskId", requireAuth, async (req, res, n
     const task = plan.tasks.find((t) => t.taskId === req.params.taskId);
     if (!task) return res.status(404).json({ error: "Study task not found" });
 
-    task.completed = typeof req.body?.completed === "boolean" ? req.body.completed : !task.completed;
-    task.completedAt = task.completed ? new Date() : null;
+    if (typeof req.body?.completed === "boolean" || req.body?.completed === undefined) {
+      task.completed = typeof req.body?.completed === "boolean" ? req.body.completed : !task.completed;
+      task.completedAt = task.completed ? new Date() : null;
+    }
+    if (req.body?.scheduledDate && typeof req.body.scheduledDate === "string") {
+      task.scheduledDate = req.body.scheduledDate;
+    }
+    if (req.body?.estimatedMinutes) {
+      task.estimatedMinutes = Math.min(240, Math.max(10, Number(req.body.estimatedMinutes)));
+    }
     await plan.save();
 
     res.json({ plan });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete("/study-plan/:planId/task/:taskId", requireAuth, async (req, res, next) => {
+  try {
+    const plan = await StudyPlan.findOne({ _id: req.params.planId, userId: req.user._id });
+    if (!plan) return res.status(404).json({ error: "Study plan not found" });
+
+    const before = plan.tasks.length;
+    plan.tasks = plan.tasks.filter((t) => t.taskId !== req.params.taskId);
+    if (plan.tasks.length === before) return res.status(404).json({ error: "Study task not found" });
+    await plan.save();
+    res.json({ plan });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Adjust daily study hours / days per week on an existing plan
+router.patch("/study-plan/:planId/settings", requireAuth, async (req, res, next) => {
+  try {
+    const plan = await StudyPlan.findOne({ _id: req.params.planId, userId: req.user._id });
+    if (!plan) return res.status(404).json({ error: "Study plan not found" });
+
+    if (req.body?.dailyMinutes !== undefined) {
+      plan.dailyMinutes = Math.min(600, Math.max(30, Number(req.body.dailyMinutes) || 90));
+    }
+    if (req.body?.studyDaysPerWeek !== undefined) {
+      plan.preferences = {
+        ...(plan.preferences || {}),
+        studyDaysPerWeek: Math.min(7, Math.max(5, Number(req.body.studyDaysPerWeek) || 7)),
+      };
+    }
+    await plan.save();
+    res.json({ plan });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Intelligently reschedule missed past tasks into upcoming capacity-checked days
+router.post("/study-plan/:planId/reschedule", requireAuth, async (req, res, next) => {
+  try {
+    const plan = await StudyPlan.findOne({ _id: req.params.planId, userId: req.user._id });
+    if (!plan) return res.status(404).json({ error: "Study plan not found" });
+
+    const todayIso = typeof req.body?.todayIso === "string" ? req.body.todayIso : undefined;
+    const result = await rescheduleMissedTasks(plan, todayIso);
+    res.json(result);
   } catch (err) {
     next(err);
   }

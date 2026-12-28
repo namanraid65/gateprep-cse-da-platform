@@ -2,6 +2,7 @@ import express from "express";
 import { z } from "zod";
 import { Question } from "../models/Question.js";
 import { TestAttempt } from "../models/TestAttempt.js";
+import { User } from "../models/User.js";
 import { requireAuth } from "../middleware/auth.js";
 import {
   mapQuestionsToAttemptItems,
@@ -12,13 +13,14 @@ import {
   finalizeAttempt,
 } from "../services/timerService.js";
 import { selectAdaptiveQuestions } from "../services/mlClientService.js";
+import { getMistakeNotebookData, updateMistakeEntry } from "../services/mistakeService.js";
 
 const router = express.Router();
 
 const startSchema = z.object({
   title: z.string().min(2).max(150).optional(),
   mode: z.enum(["TOPIC", "SUBJECT", "FULL_MOCK", "PYQ_PAPER", "CUSTOM", "ADAPTIVE"]),
-  stream: z.enum(["CS", "DA"]).default("CS"),
+  stream: z.enum(["CS"]).default("CS"),
   subjects: z.array(z.string()).optional().default([]),
   topics: z.array(z.string()).optional().default([]),
   subtopics: z.array(z.string()).optional().default([]),
@@ -31,6 +33,7 @@ const startSchema = z.object({
   natTolerance: z.number().min(0).max(5).optional().default(0.005),
   paperId: z.string().optional().default(""),
   targetProb: z.number().min(0.2).max(0.9).optional().default(0.58),
+  replacePrevious: z.boolean().optional().default(false),
 });
 
 router.post("/start", requireAuth, async (req, res, next) => {
@@ -40,6 +43,16 @@ router.post("/start", requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid test configuration" });
     }
     const cfg = parsed.data;
+    if (cfg.replacePrevious) {
+      const existingActive = await TestAttempt.find({
+        userId: req.user._id,
+        status: "IN_PROGRESS",
+      });
+      const nowClose = new Date();
+      for (const ex of existingActive) {
+        await finalizeAttempt(ex, "SUBMITTED", nowClose);
+      }
+    }
     const isFullMock = cfg.mode === "FULL_MOCK";
     const isPyqPaper = cfg.mode === "PYQ_PAPER";
     const isAdaptive = cfg.mode === "ADAPTIVE";
@@ -149,6 +162,88 @@ router.get("/", requireAuth, async (req, res, next) => {
   }
 });
 
+// Active resumable exams for current user (auto-closes expired ones first)
+router.get("/active", requireAuth, async (req, res, next) => {
+  try {
+    const active = await TestAttempt.find({
+      userId: req.user._id,
+      status: "IN_PROGRESS",
+    })
+      .sort({ createdAt: -1 })
+      .limit(10);
+
+    const now = new Date();
+    const resumable = [];
+    for (const att of active) {
+      const expired = await checkAndEnforceDeadline(att, now);
+      if (!expired && att.status === "IN_PROGRESS") {
+        const remainingSeconds = Math.max(0, Math.floor((att.deadlineAt.getTime() - now.getTime()) / 1000));
+        const answeredCount = (att.items || []).filter(
+          (i) => i.status === "ANSWERED" || i.status === "ANSWERED_AND_MARKED"
+        ).length;
+        resumable.push({
+          _id: att._id,
+          title: att.title,
+          mode: att.mode,
+          stream: att.stream,
+          startedAt: att.startedAt,
+          deadlineAt: att.deadlineAt,
+          remainingSeconds,
+          questionCount: att.items?.length || 0,
+          answeredCount,
+          currentQuestionIndex: att.currentQuestionIndex || 0,
+        });
+      }
+    }
+    res.json({ activeAttempts: resumable });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Compatibility wrappers delegating to unified MistakeEntry notebook service
+router.get("/mistakes", requireAuth, async (req, res, next) => {
+  try {
+    if (req.query.stream && req.query.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
+    const data = await getMistakeNotebookData(req.user._id, { ...req.query, stream });
+    res.json({
+      ...data,
+      total: data.mistakes.length,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put("/mistakes/:questionId", requireAuth, async (req, res, next) => {
+  try {
+    if (req.body?.stream && req.body.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const updated = await updateMistakeEntry(req.user._id, req.params.questionId, {
+      notes: req.body?.note ?? req.body?.notes,
+      errorCategory: req.body?.errorTag ?? req.body?.errorCategory,
+      resolved: req.body?.resolved,
+      markRevised: req.body?.markRevised,
+      stream: "CS",
+    });
+    res.json({
+      mistakeNote: {
+        questionId: updated.questionId,
+        note: updated.notes,
+        errorTag: updated.errorCategory,
+        resolved: updated.resolved,
+      },
+      mistake: updated,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Lightweight server timer & lock status heartbeat (avoids refetching full 65-question HTML payload every 25s)
 router.get("/:id/time", requireAuth, async (req, res, next) => {
   try {
@@ -250,9 +345,14 @@ router.get("/:id", requireAuth, async (req, res, next) => {
 const responseSchema = z.object({
   order: z.number().int().min(1),
   status: z.enum(["NOT_ANSWERED", "ANSWERED", "MARKED_FOR_REVIEW", "ANSWERED_AND_MARKED"]),
-  selectedOption: z.string().max(4).optional().default(""),
-  selectedOptions: z.array(z.string().max(4)).optional().default([]),
-  natAnswer: z.string().max(64).optional().default(""),
+  selectedOption: z.enum(["", "A", "B", "C", "D"]).optional().default(""),
+  selectedOptions: z.array(z.enum(["A", "B", "C", "D"])).max(4).optional().default([]),
+  natAnswer: z
+    .string()
+    .max(64)
+    .refine((v) => v === "" || /^[-+]?\d*(?:\.\d*)?$/.test(v.trim()), "Invalid NAT numeric format")
+    .optional()
+    .default(""),
   timeSpentDelta: z.number().min(0).max(7200).optional().default(0),
   currentQuestionIndex: z.number().int().min(0).optional(),
 });
@@ -290,24 +390,47 @@ router.put("/:id/response", requireAuth, async (req, res, next) => {
       return res.status(404).json({ error: `Question #${order} not found in this attempt` });
     }
 
-    item.status = status;
-    item.selectedOption = selectedOption;
-    item.selectedOptions = selectedOptions;
-    item.natAnswer = natAnswer;
-    item.timeSpentSeconds = Number(item.timeSpentSeconds || 0) + Number(timeSpentDelta || 0);
-    item.lastUpdatedAt = now;
+    // Clamp time delta against total elapsed exam duration to prevent forged analytics inflation
+    const elapsedAttemptSec = Math.max(0, Math.ceil((now.getTime() - attempt.startedAt.getTime()) / 1000) + 5);
+    const otherItemsTime = attempt.items.reduce(
+      (sum, it) => (it.order === order ? sum : sum + Number(it.timeSpentSeconds || 0)),
+      0
+    );
+    const maxItemBudget = Math.max(0, elapsedAttemptSec - otherItemsTime);
+    const nextItemTime = Math.min(maxItemBudget, Number(item.timeSpentSeconds || 0) + Number(timeSpentDelta || 0));
 
+    const updateSet = {
+      "items.$.status": status,
+      "items.$.selectedOption": selectedOption,
+      "items.$.selectedOptions": [...new Set(selectedOptions)].sort(),
+      "items.$.natAnswer": natAnswer,
+      "items.$.timeSpentSeconds": nextItemTime,
+      "items.$.lastUpdatedAt": now,
+    };
     if (typeof currentQuestionIndex === "number" && currentQuestionIndex < attempt.items.length) {
-      attempt.currentQuestionIndex = currentQuestionIndex;
+      updateSet.currentQuestionIndex = currentQuestionIndex;
     }
 
-    await attempt.save();
+    const updated = await TestAttempt.findOneAndUpdate(
+      { _id: attempt._id, status: "IN_PROGRESS", "items.order": order },
+      { $set: updateSet },
+      { new: true }
+    );
+    if (!updated) {
+      const latest = await TestAttempt.findById(attempt._id);
+      return res.status(409).json({
+        error: "Examination deadline expired or already submitted. Responses are locked.",
+        locked: true,
+        status: latest?.status || "AUTO_SUBMITTED",
+        submittedAt: latest?.submittedAt || now,
+      });
+    }
 
     res.json({
       saved: true,
-      order: item.order,
-      status: item.status,
-      remainingSeconds: Math.max(0, Math.floor((attempt.deadlineAt.getTime() - now.getTime()) / 1000)),
+      order,
+      status,
+      remainingSeconds: Math.max(0, Math.floor((updated.deadlineAt.getTime() - now.getTime()) / 1000)),
       serverNow: now,
     });
   } catch (err) {
@@ -378,34 +501,46 @@ router.post("/:id/violation", requireAuth, async (req, res, next) => {
     }
 
     const { type, detail } = parsed.data;
-    attempt.proctoring.events.push({ type, timestamp: now, detail });
+    const isStrike = type === "TAB_SWITCH" || type === "WINDOW_BLUR" || type === "FULLSCREEN_EXIT";
+    const limit = Number(attempt.proctoring?.maxTabSwitches || 3);
 
+    const updated = await TestAttempt.findOneAndUpdate(
+      { _id: attempt._id, status: "IN_PROGRESS" },
+      {
+        $push: { "proctoring.events": { type, timestamp: now, detail } },
+        ...(isStrike ? { $inc: { "proctoring.tabSwitchCount": 1 } } : {}),
+      },
+      { new: true }
+    );
+
+    if (!updated) {
+      const latest = await TestAttempt.findById(attempt._id);
+      return res.json({
+        locked: true,
+        autoSubmitted: true,
+        status: latest?.status || "AUTO_SUBMITTED",
+        tabSwitchCount: latest?.proctoring?.tabSwitchCount || 0,
+        maxTabSwitches: limit,
+        remainingWarnings: 0,
+      });
+    }
+
+    const count = Number(updated.proctoring?.tabSwitchCount || 0);
     let autoSubmitted = false;
-    if (type === "TAB_SWITCH" || type === "WINDOW_BLUR" || type === "FULLSCREEN_EXIT") {
-      attempt.proctoring.tabSwitchCount = Number(attempt.proctoring.tabSwitchCount || 0) + 1;
-      const limit = Number(attempt.proctoring.maxTabSwitches || 3);
-
-      if (attempt.proctoring.tabSwitchCount >= limit) {
-        attempt.proctoring.autoSubmittedReason = `Examination auto-submitted after ${attempt.proctoring.tabSwitchCount}/${limit} tab-switch or focus-loss violations.`;
-        await finalizeAttempt(attempt, "AUTO_SUBMITTED", now);
-        autoSubmitted = true;
-      }
+    if (isStrike && count >= limit) {
+      updated.proctoring.autoSubmittedReason = `Examination auto-submitted after ${count}/${limit} tab-switch or focus-loss violations.`;
+      await finalizeAttempt(updated, "AUTO_SUBMITTED", now);
+      autoSubmitted = true;
     }
 
-    if (!autoSubmitted) {
-      await attempt.save();
-    }
-
-    const limit = Number(attempt.proctoring.maxTabSwitches || 3);
-    const count = Number(attempt.proctoring.tabSwitchCount || 0);
     res.json({
       locked: autoSubmitted,
       autoSubmitted,
-      status: attempt.status,
+      status: updated.status,
       tabSwitchCount: count,
       maxTabSwitches: limit,
       remainingWarnings: Math.max(0, limit - count),
-      autoSubmittedReason: attempt.proctoring.autoSubmittedReason || "",
+      autoSubmittedReason: updated.proctoring?.autoSubmittedReason || "",
     });
   } catch (err) {
     next(err);

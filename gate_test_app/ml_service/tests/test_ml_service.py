@@ -72,6 +72,19 @@ def test_semantic_search_tutor_and_study_plan():
     assert s_res.status_code == 200
     assert len(s_res.json()["results"]) > 0
 
+    lu_search = client.post("/semantic-search", json={"query": "what is lu decomposition", "top_k": 3})
+    assert lu_search.status_code == 200
+    lu_hits = lu_search.json()["results"]
+    assert len(lu_hits) > 0
+    assert any("lu" in (r.get("subtopic") or "").lower() or "lu" in (r.get("stem_text") or "").lower() for r in lu_hits)
+
+    lu_tutor = client.post("/tutor/ask", json={"question": "what is lu decomposition", "mode": "explain"})
+    assert lu_tutor.status_code == 200
+    lu_body = lu_tutor.json()
+    assert "LU Decomposition" in lu_body["answer"]
+    assert "Doolittle" in lu_body["answer"]
+    assert any(c.get("uid") == "NOTE|EM|LU" for c in lu_body["retrieved_context"])
+
     t_res = client.post(
         "/tutor/ask",
         json={"question": "Explain conflict serializability and strict 2PL in DBMS", "subject": "Databases"},
@@ -150,3 +163,183 @@ def test_semantic_search_tutor_and_study_plan():
     assert 7 not in scheduled_days
     assert 14 not in scheduled_days
     assert 6 in scheduled_days
+
+
+def test_rag_excludes_legacy_and_adaptive_matches_subtopic():
+    from app.rag_engine import GateRagEngine
+
+    engine = GateRagEngine()
+    res = engine.search("RSA digital signature cyclomatic complexity", top_k=10, only_questions=True)
+    assert all("legacy" not in (r.get("subject") or "").lower() for r in res)
+
+    a_res = client.post(
+        "/adaptive-select",
+        json={
+            "student_profile": {
+                "prev_accuracy": 0.78,
+                "topic_stats": {
+                    "Memory management and virtual memory": {"accuracy": 20.0, "attempts": 6, "avg_time": 120.0},
+                    "Searching, sorting, hashing": {"accuracy": 90.0, "attempts": 10, "avg_time": 30.0},
+                },
+            },
+            "candidates": [
+                {
+                    "uid": "C1",
+                    "subject": "Algorithms",
+                    "topic": "Algorithms",
+                    "subtopic": "Searching, sorting, hashing",
+                    "difficulty": "Medium",
+                    "qtype": "MCQ",
+                    "marks": 1,
+                },
+                {
+                    "uid": "C2",
+                    "subject": "Operating System",
+                    "topic": "Operating System",
+                    "subtopic": "Memory management and virtual memory",
+                    "difficulty": "Hard",
+                    "qtype": "NAT",
+                    "marks": 2,
+                },
+            ],
+            "count": 2,
+        },
+    )
+    assert a_res.status_code == 200
+    selected = a_res.json()["selected"]
+    assert selected[0]["uid"] == "C2"
+    assert "20%" in selected[0]["reason"]
+
+
+def test_faculty_tutor_modes_misconceptions_and_cs_lock():
+    da_block = client.post(
+        "/tutor/ask",
+        json={"question": "Explain gradient descent", "stream": "DA"},
+    )
+    assert da_block.status_code == 422
+
+    da_search_block = client.post(
+        "/semantic-search",
+        json={"query": "Dijkstra algorithm", "stream": "DA"},
+    )
+    assert da_search_block.status_code == 422
+
+    hint_res = client.post(
+        "/tutor/ask",
+        json={
+            "question": "Are Context-Free Languages closed under intersection and complementation?",
+            "subject": "Theory of Computation",
+            "mode": "hint_first",
+            "stream": "CS",
+            "student_context": {"weak_topics": [{"subject": "Theory of Computation", "topic": "Context-Free Grammars", "accuracy": 40.0, "incorrect": 3}]},
+        },
+    )
+    assert hint_res.status_code == 200
+    body = hint_res.json()
+    assert body["mode"] == "hint_first"
+    assert len(body["hints"]) >= 2
+    assert len(body["misconceptions"]) >= 1
+    assert len(body["recommended_topics"]) >= 1
+
+    # Verify strict 5-step GATEPrep Tutor structure + reason-before-answer + weak-topic revision tip
+    exp_res = client.post(
+        "/tutor/ask",
+        json={
+            "question": "Explain conflict serializability and strict 2PL",
+            "subject": "Databases",
+            "mode": "explain",
+            "stream": "CS",
+            "student_context": {"weak_topics": [{"subject": "Databases", "topic": "Transactions", "accuracy": 35.0, "incorrect": 4}]},
+        },
+    )
+    assert exp_res.status_code == 200
+    ans = exp_res.json()["answer"]
+    for heading in (
+        "1. Concept & Key Idea",
+        "2. Step-by-step Solution",
+        "3. Why Other Options Are Wrong",
+        "4. Common Trap / Shortcut",
+        "5. Final Answer",
+        "Revision Tip",
+    ):
+        assert heading in ans
+    assert ans.index("2. Step-by-step Solution") < ans.index("5. Final Answer")
+
+    set_res = client.post(
+        "/tutor/ask",
+        json={
+            "question": "Generate 5 high-quality GATE CSE style questions on Pipelining",
+            "subject": "Computer Organization and Architecture",
+            "mode": "practice_question",
+            "stream": "CS",
+        },
+    )
+    assert set_res.status_code == 200
+    set_ans = set_res.json()["answer"]
+    assert "Q1." in set_ans and "Q2." in set_ans
+    assert "Concept:" in set_ans and "Option Analysis:" in set_ans and "Correct Answer:" in set_ans
+
+    sim_res = client.post(
+        "/tutor/ask",
+        json={
+            "question": "Create 3 similar questions to this GATE PYQ, slightly varying the numbers/data but keeping the same concept: Find TLB EMAT with 90% hit rate",
+            "subject": "Operating System",
+            "mode": "practice_question",
+            "stream": "CS",
+        },
+    )
+    assert sim_res.status_code == 200
+    sim_ans = sim_res.json()["answer"]
+    assert "Q1." in sim_ans and "Q4." not in sim_ans
+
+    sprint_res = client.post(
+        "/tutor/ask",
+        json={
+            "question": "Based on these weak topics of a student: Deadlocks (35%), BCNF (58%) and accuracy levels, create a 7-day focused study plan with daily micro-drills (number of questions + difficulty mix).",
+            "mode": "explain",
+            "stream": "CS",
+        },
+    )
+    assert sprint_res.status_code == 200
+    sprint_ans = sprint_res.json()["answer"]
+    assert "Day 1" in sprint_ans and "Day 7" in sprint_ans
+    assert "Micro-Drill" in sprint_ans and "Deadlocks" in sprint_ans
+
+    drill_res = client.post(
+        "/tutor/ask",
+        json={
+            "question": "Generate a 15-question adaptive drill targeting these weak areas: Dynamic Programming, Graph Algorithms, Normalization. Difficulty distribution: 5 Easy, 6 Medium, 4 Hard. Prefer recent year style questions.",
+            "mode": "practice_question",
+            "stream": "CS",
+        },
+    )
+    assert drill_res.status_code == 200
+    drill_ans = drill_res.json()["answer"]
+    assert "15-Question Adaptive Drill" in drill_ans
+    assert "Q1." in drill_ans and "Q15." in drill_ans
+
+    # Verify Initial -> Day 1 -> Day 3 -> Day 7 -> Day 15 -> Day 30 spaced-repetition stages,
+    # syllabus Completed exclusion, mistake prioritization, and recommendation reasons
+    sr_res = client.post(
+        "/study-plan",
+        json={
+            "topic_performance": [
+                {"subject": "Operating System", "topic": "Memory management and virtual memory", "accuracy": 40.0, "incorrect": 4},
+            ],
+            "days": 45,
+            "daily_minutes": 180,
+            "syllabus_status": {
+                "quantitative aptitude": "Completed",
+                "memory management and virtual memory": "Revision Required",
+            },
+            "mistake_counts": {"memory management and virtual memory": 3},
+        },
+    )
+    assert sr_res.status_code == 200
+    sr = sr_res.json()
+    stages = {t.get("revision_stage") for t in sr["tasks"]}
+    assert {"INITIAL", "DAY_1", "DAY_3", "DAY_7", "DAY_15", "DAY_30"}.issubset(stages)
+    assert all(t.get("reason") for t in sr["tasks"])
+    assert sr["max_daily_minutes_scheduled"] <= 180
+    assert any(t.get("mistake_count", 0) == 3 for t in sr["tasks"])
+    assert all(t["topic"] != "Quantitative Aptitude" for t in sr["weak_topics"])

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
@@ -45,6 +45,7 @@ class SemanticSearchInput(BaseModel):
     query: str = Field(..., min_length=2)
     top_k: int = Field(8, ge=1, le=30)
     subject: str | None = None
+    stream: Literal["CS"] | None = "CS"
     only_questions: bool = True
 
 
@@ -53,6 +54,10 @@ class TutorAskInput(BaseModel):
     subject: str | None = None
     topic: str | None = None
     top_k: int = Field(5, ge=1, le=10)
+    mode: str = Field("explain")
+    stream: Literal["CS"] = Field("CS")
+    student_context: dict[str, Any] = Field(default_factory=dict)
+    user_wrong_answer: str | None = None
 
 
 class StudyPlanInput(BaseModel):
@@ -64,6 +69,8 @@ class StudyPlanInput(BaseModel):
     priority_subjects: list[str] = Field(default_factory=list)
     subject_confidence: dict[str, str] = Field(default_factory=dict)
     strategy: str = Field("auto")
+    syllabus_status: dict[str, str] = Field(default_factory=dict)
+    mistake_counts: dict[str, int] = Field(default_factory=dict)
 
 
 @app.get("/health")
@@ -116,6 +123,7 @@ def semantic_search(payload: SemanticSearchInput) -> dict[str, Any]:
         top_k=payload.top_k,
         subject=payload.subject,
         only_questions=payload.only_questions,
+        stream=payload.stream,
     )
     return {"results": results, "embedding_backend": rag_engine.backend}
 
@@ -127,6 +135,10 @@ def tutor_ask(payload: TutorAskInput) -> dict[str, Any]:
         subject=payload.subject,
         topic=payload.topic,
         top_k=payload.top_k,
+        mode=payload.mode,
+        stream=payload.stream,
+        student_context=payload.student_context,
+        user_wrong_answer=payload.user_wrong_answer,
     )
 
 
@@ -142,4 +154,6 @@ def create_study_plan(payload: StudyPlanInput) -> dict[str, Any]:
         priority_subjects=payload.priority_subjects,
         subject_confidence=payload.subject_confidence,
         strategy=payload.strategy,
+        syllabus_status=payload.syllabus_status,
+        mistake_counts=payload.mistake_counts,
     )

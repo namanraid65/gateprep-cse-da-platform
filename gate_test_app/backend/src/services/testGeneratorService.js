@@ -35,12 +35,12 @@ export const GATE_CS_BLUEPRINT = [
  * Official GATE DA Technical Subject Quotas (55 Qs: 25 x 1M + 30 x 2M = 85 Marks).
  */
 export const GATE_DA_BLUEPRINT = [
-  { subject: "Engineering Mathematics", m1: 7, m2: 10 },             // 17 Qs, 27 Marks (Prob/LA/Calc)
-  { subject: "Machine Learning", m1: 4, m2: 6 },                     // 10 Qs, 16 Marks
-  { subject: "Programming and Data Structures", m1: 4, m2: 4 },      // 8 Qs, 12 Marks
-  { subject: "Artificial Intelligence", m1: 3, m2: 4 },              // 7 Qs, 11 Marks
-  { subject: "Databases", m1: 4, m2: 3 },                            // 7 Qs, 10 Marks
-  { subject: "Algorithms", m1: 3, m2: 3 },                           // 6 Qs, 9 Marks
+  { subject: "Engineering Mathematics", m1: 7, m2: 10 },
+  { subject: "Machine Learning", m1: 4, m2: 6 },
+  { subject: "Programming and Data Structures", m1: 4, m2: 4 },
+  { subject: "Artificial Intelligence", m1: 3, m2: 4 },
+  { subject: "Databases", m1: 4, m2: 3 },
+  { subject: "Algorithms", m1: 3, m2: 3 },
 ];
 
 // Within-Engineering-Math topic quotas so Discrete Math / Probability carry true weight
@@ -66,7 +66,8 @@ export const GA_SUBSECTION_QUOTAS = [
   { name: "Spatial Aptitude", subtopics: ["Spatial Aptitude"], m1: 1, m2: 1 },
 ];
 
-export function getMockBlueprint(stream = "CS") {
+export function getMockBlueprint() {
+  const activeStream = "CS";
   const blueprint = GATE_CS_BLUEPRINT;
   const rows = [
     { subject: "General Aptitude", m1: 5, m2: 5, totalQs: 10, marks: 15 },
@@ -77,7 +78,7 @@ export function getMockBlueprint(stream = "CS") {
     })),
   ];
   return {
-    stream: "CS",
+    stream: activeStream,
     totalQuestions: 65,
     totalMarks: 100,
     durationMinutes: 180,
@@ -89,7 +90,7 @@ export function getMockBlueprint(stream = "CS") {
       totalQs: g.m1 + g.m2,
       marks: g.m1 + 2 * g.m2,
     })),
-    emTopicWeights: EM_TOPIC_QUOTAS.CS,
+    emTopicWeights: EM_TOPIC_QUOTAS[activeStream],
   };
 }
 
@@ -264,10 +265,11 @@ export async function generateFullMockQuestions({ stream = "CS", selectedSubject
   const pickedGa = !gaEntry || gaEntry.enabled ? await pickWeightedGeneralAptitude(baseFilter) : [];
 
   // 2. Technical Subject Quotas driven dynamically by active SyllabusConfig
+  const defaultBp = GATE_CS_BLUEPRINT;
   const dynamicTech = (config.subjects || [])
     .filter((s) => s.enabled && s.name !== "General Aptitude" && (s.m1 > 0 || s.m2 > 0))
     .map((s) => ({ subject: s.name, m1: s.m1, m2: s.m2 }));
-  const blueprint = dynamicTech.length ? dynamicTech : GATE_CS_BLUEPRINT;
+  const blueprint = dynamicTech.length ? dynamicTech : defaultBp;
   const bpMap = new Map(blueprint.map((b) => [b.subject, b]));
   const totalTechM1 = blueprint.reduce((a, b) => a + b.m1, 0) || 25;
   const totalTechM2 = blueprint.reduce((a, b) => a + b.m2, 0) || 30;

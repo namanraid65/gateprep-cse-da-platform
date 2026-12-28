@@ -15,6 +15,16 @@ export const DEFAULT_SUBJECT_BLUEPRINT = [
   { name: "Computer Networks", m1: 2, m2: 3 },
 ];
 
+export const DEFAULT_DA_SUBJECT_BLUEPRINT = [
+  { name: "General Aptitude", m1: 5, m2: 5 },
+  { name: "Engineering Mathematics", m1: 7, m2: 10 },
+  { name: "Machine Learning", m1: 4, m2: 6 },
+  { name: "Programming and Data Structures", m1: 4, m2: 4 },
+  { name: "Artificial Intelligence", m1: 3, m2: 4 },
+  { name: "Databases", m1: 4, m2: 3 },
+  { name: "Algorithms", m1: 3, m2: 3 },
+];
+
 export const EM_TOPIC_QUOTAS = {
   CS: [
     { topic: "Discrete Mathematics", m1: 2, m2: 3 },
@@ -73,9 +83,10 @@ async function aggregateQuestionTaxonomy(stream = "CS") {
   return subjMap;
 }
 
-function buildSubjectListFromMap(subjMap, existingSubjects = []) {
+function buildSubjectListFromMap(subjMap, existingSubjects = [], stream = "CS") {
   const existingBySubj = new Map(existingSubjects.map((s) => [s.name, s]));
-  const weightMap = new Map(DEFAULT_SUBJECT_BLUEPRINT.map((b, idx) => [b.name, { ...b, order: idx }]));
+  const baseBp = DEFAULT_SUBJECT_BLUEPRINT;
+  const weightMap = new Map(baseBp.map((b, idx) => [b.name, { ...b, order: idx }]));
 
   const allSubjNames = new Set([...subjMap.keys(), ...existingSubjects.map((s) => s.name)]);
   const merged = [];
@@ -124,24 +135,40 @@ function buildSubjectListFromMap(subjMap, existingSubjects = []) {
   return merged;
 }
 
-export async function getActiveSyllabusConfig(stream = "CS") {
+export async function getActiveSyllabusConfig() {
+  const stream = "CS";
   const subjMap = await aggregateQuestionTaxonomy(stream);
   let doc = await SyllabusConfig.findOne({ stream });
+  const defaultTitle = "GATE CSE 2027";
 
   if (!doc) {
-    const subjects = buildSubjectListFromMap(subjMap, []);
-    doc = await SyllabusConfig.create({
-      stream,
-      examYear: 2027,
-      title: "GATE CSE 2027",
-      subjects,
-      updatedBy: "System Default",
-    });
-    return doc.toObject();
+    const subjects = buildSubjectListFromMap(subjMap, [], stream);
+    try {
+      doc = await SyllabusConfig.findOneAndUpdate(
+        { stream },
+        {
+          $setOnInsert: {
+            stream,
+            examYear: 2027,
+            title: defaultTitle,
+            subjects,
+            updatedBy: "System Default",
+          },
+        },
+        { upsert: true, new: true }
+      );
+      return doc.toObject();
+    } catch (err) {
+      if (err?.code === 11000) {
+        doc = await SyllabusConfig.findOne({ stream });
+        if (doc) return doc.toObject();
+      }
+      throw err;
+    }
   }
 
   // Merge in any newly added question bank subjects/subtopics without overriding user toggles
-  const synced = buildSubjectListFromMap(subjMap, doc.toObject().subjects || []);
+  const synced = buildSubjectListFromMap(subjMap, doc.toObject().subjects || [], stream);
   const changed = JSON.stringify(synced) !== JSON.stringify(doc.toObject().subjects || []);
   if (changed) {
     doc.subjects = synced;
@@ -150,15 +177,17 @@ export async function getActiveSyllabusConfig(stream = "CS") {
   return doc.toObject();
 }
 
-export async function resetSyllabusConfig(stream = "CS", updatedBy = "Admin") {
+export async function resetSyllabusConfig(_stream = "CS", updatedBy = "Admin") {
+  const stream = "CS";
   const subjMap = await aggregateQuestionTaxonomy(stream);
-  const subjects = buildSubjectListFromMap(subjMap, []);
+  const subjects = buildSubjectListFromMap(subjMap, [], stream);
+  const defaultTitle = "GATE CSE 2027";
   const doc = await SyllabusConfig.findOneAndUpdate(
     { stream },
     {
       stream,
       examYear: 2027,
-      title: "GATE CSE 2027",
+      title: defaultTitle,
       subjects,
       updatedBy,
     },

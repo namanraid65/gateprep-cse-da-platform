@@ -357,8 +357,9 @@ class GatePerformancePredictor:
 
         feature_rows = []
         for q in candidates:
-            t_name = q.get("topic", "")
-            t_info = topic_stats.get(t_name, {})
+            sub_name = q.get("subtopic") or ""
+            top_name = q.get("topic") or ""
+            t_info = topic_stats.get(sub_name) or topic_stats.get(top_name) or {}
             t_acc = float(t_info.get("accuracy", prev_acc * 100.0)) / 100.0
             t_attempts = int(t_info.get("attempts", 0))
             feature_rows.append(

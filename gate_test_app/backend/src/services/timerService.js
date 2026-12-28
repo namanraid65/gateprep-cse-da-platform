@@ -1,6 +1,7 @@
 import { Question } from "../models/Question.js";
 import { TestAttempt } from "../models/TestAttempt.js";
 import { gradeItem } from "./gradingService.js";
+import { recordAttemptMistakes } from "./mistakeService.js";
 
 /**
  * Compute and persist final graded score on a TestAttempt.
@@ -29,19 +30,32 @@ export async function finalizeAttempt(attempt, submissionStatus = "SUBMITTED", n
 
   const subjMap = new Map();
   const topicMap = new Map();
+  const qtypeMap = new Map(
+    ["MCQ", "MSQ", "NAT"].map((qt) => [
+      qt,
+      { qtype: qt, total: 0, attempted: 0, correct: 0, incorrect: 0, marksObtained: 0, maxMarks: 0, negativeDeducted: 0, timeSpentSeconds: 0 },
+    ])
+  );
+  const diffMap = new Map(
+    ["Easy", "Medium", "Hard"].map((df) => [
+      df,
+      { difficulty: df, total: 0, attempted: 0, correct: 0, incorrect: 0, marksObtained: 0, maxMarks: 0, timeSpentSeconds: 0 },
+    ])
+  );
   const detailedResults = [];
 
   for (const item of attempt.items) {
     const q = qMap.get(item.questionId.toString());
     if (!q) continue;
 
+    const itemSec = Number(item.timeSpentSeconds || 0);
     const res = gradeItem(item, q, { negativeMarkingEnabled: negEnabled, natTolerance: natTol });
-    detailedResults.push(res);
+    detailedResults.push({ ...res, timeSpentSeconds: itemSec });
 
     maxMarks += item.marks;
     marksObtained += res.marksAwarded;
     negativeMarksDeducted += res.negativeDeducted;
-    totalItemTime += Number(item.timeSpentSeconds || 0);
+    totalItemTime += itemSec;
 
     if (item.status === "MARKED_FOR_REVIEW" || item.status === "ANSWERED_AND_MARKED") {
       markedCount++;
@@ -53,6 +67,32 @@ export async function finalizeAttempt(attempt, submissionStatus = "SUBMITTED", n
       correctCount++;
     } else {
       incorrectCount++;
+    }
+
+    // Question-type breakdown (MCQ / MSQ / NAT)
+    const qs = qtypeMap.get(item.qtype);
+    if (qs) {
+      qs.total++;
+      qs.maxMarks += item.marks;
+      qs.marksObtained += res.marksAwarded;
+      qs.negativeDeducted += res.negativeDeducted;
+      qs.timeSpentSeconds += itemSec;
+      if (res.isAttempted || res.isMTA) qs.attempted++;
+      if (res.isCorrect) qs.correct++;
+      else if (res.isAttempted) qs.incorrect++;
+    }
+
+    // Difficulty breakdown (Easy / Medium / Hard)
+    const diffKey = item.difficulty || q.difficulty || "Medium";
+    const ds = diffMap.get(diffKey);
+    if (ds) {
+      ds.total++;
+      ds.maxMarks += item.marks;
+      ds.marksObtained += res.marksAwarded;
+      ds.timeSpentSeconds += itemSec;
+      if (res.isAttempted || res.isMTA) ds.attempted++;
+      if (res.isCorrect) ds.correct++;
+      else if (res.isAttempted) ds.incorrect++;
     }
 
     // Subject stats
@@ -134,10 +174,26 @@ export async function finalizeAttempt(attempt, submissionStatus = "SUBMITTED", n
     accuracy: t.correct + t.incorrect > 0 ? Number(((t.correct / (t.correct + t.incorrect)) * 100).toFixed(1)) : 0,
   }));
 
-  attempt.status = submissionStatus;
-  attempt.submittedAt = effectiveSubmittedAt;
-  attempt.detailedResults = detailedResults;
-  attempt.summary = {
+  const qtypeStats = [...qtypeMap.values()]
+    .filter((q) => q.total > 0)
+    .map((q) => ({
+      ...q,
+      marksObtained: Number(q.marksObtained.toFixed(2)),
+      negativeDeducted: Number(q.negativeDeducted.toFixed(2)),
+      accuracy: q.correct + q.incorrect > 0 ? Number(((q.correct / (q.correct + q.incorrect)) * 100).toFixed(1)) : 0,
+      avgTimePerQ: q.total > 0 ? Number((q.timeSpentSeconds / q.total).toFixed(1)) : 0,
+    }));
+
+  const difficultyStats = [...diffMap.values()]
+    .filter((d) => d.total > 0)
+    .map((d) => ({
+      ...d,
+      marksObtained: Number(d.marksObtained.toFixed(2)),
+      accuracy: d.correct + d.incorrect > 0 ? Number(((d.correct / (d.correct + d.incorrect)) * 100).toFixed(1)) : 0,
+      avgTimePerQ: d.total > 0 ? Number((d.timeSpentSeconds / d.total).toFixed(1)) : 0,
+    }));
+
+  const summary = {
     marksObtained: roundedMarks,
     maxMarks,
     percentage,
@@ -150,10 +206,47 @@ export async function finalizeAttempt(attempt, submissionStatus = "SUBMITTED", n
     timeTakenSeconds: elapsedSeconds,
     subjectStats,
     topicStats,
+    qtypeStats,
+    difficultyStats,
   };
 
-  await attempt.save();
-  return attempt;
+  // Atomic conditional finalize prevents duplicate grading under concurrent submit/expiry/violation calls
+  const updated = await TestAttempt.findOneAndUpdate(
+    { _id: attempt._id, status: "IN_PROGRESS" },
+    {
+      $set: {
+        status: submissionStatus,
+        submittedAt: effectiveSubmittedAt,
+        detailedResults,
+        summary,
+        ...(attempt.proctoring ? { proctoring: attempt.proctoring } : {}),
+      },
+    },
+    { new: true }
+  );
+
+  if (!updated) {
+    const existing = await TestAttempt.findById(attempt._id);
+    if (existing) {
+      attempt.status = existing.status;
+      attempt.submittedAt = existing.submittedAt;
+      attempt.detailedResults = existing.detailedResults;
+      attempt.summary = existing.summary;
+      attempt.proctoring = existing.proctoring;
+    }
+    return existing || attempt;
+  }
+
+  attempt.status = updated.status;
+  attempt.submittedAt = updated.submittedAt;
+  attempt.detailedResults = updated.detailedResults;
+  attempt.summary = updated.summary;
+
+  await recordAttemptMistakes(updated, detailedResults, qMap).catch((err) => {
+    console.error("[MistakeService] Error recording attempt mistakes:", err.message);
+  });
+
+  return updated;
 }
 
 /**

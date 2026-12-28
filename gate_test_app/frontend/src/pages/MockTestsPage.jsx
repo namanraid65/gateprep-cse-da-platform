@@ -10,36 +10,43 @@ export default function MockTestsPage() {
   const navigate = useNavigate();
   const stream = "CS";
   const [syllabus, setSyllabus] = useState([]);
+  const [loadingSyllabus, setLoadingSyllabus] = useState(true);
   const [blueprint, setBlueprint] = useState(null);
   const [fiveYrBySubj, setFiveYrBySubj] = useState({});
   const [selectedSubjects, setSelectedSubjects] = useState([]);
+  const [activeAttempt, setActiveAttempt] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    setLoadingSyllabus(true);
+    setSelectedSubjects([]);
     Promise.all([
       apiRequest(`/questions/meta/syllabus?stream=${stream}`),
-      apiRequest(`/questions/meta/weightage-analysis?years=5`).catch(() => null),
+      apiRequest(`/questions/meta/weightage-analysis?years=5&stream=${stream}`).catch(() => null),
+      apiRequest("/tests/active").catch(() => ({ activeAttempts: [] })),
     ])
-      .then(([res, tr]) => {
+      .then(([res, tr, activeRes]) => {
         setSyllabus(
           (res.syllabus || []).filter((s) => s.subject !== "General Aptitude")
         );
         setBlueprint(res.blueprint || null);
+        setActiveAttempt(activeRes?.activeAttempts?.[0] || null);
         if (tr?.subjects) {
           const map = {};
           for (const s of tr.subjects) map[s.subject] = s;
           setFiveYrBySubj(map);
         }
       })
-      .catch(console.error);
+      .catch(console.error)
+      .finally(() => setLoadingSyllabus(false));
   }, [stream]);
 
   const toggleSubj = (s) => {
     setSelectedSubjects((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]));
   };
 
-  const launchMock = async (label) => {
+  const launchMock = async (label, replacePrevious = false) => {
     setError("");
     setBusy(true);
     try {
@@ -50,6 +57,7 @@ export default function MockTestsPage() {
           stream,
           subjects: selectedSubjects,
           negativeMarkingEnabled: true,
+          replacePrevious,
           title: label,
         },
       });
@@ -100,6 +108,23 @@ export default function MockTestsPage() {
           <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>
         )}
 
+        {activeAttempt && (
+          <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs space-y-0.5">
+              <div className="font-bold text-amber-900 dark:text-amber-300">Active Exam In Progress: {activeAttempt.title}</div>
+              <div className="text-slate-600 dark:text-slate-300">
+                Starting a new mock below will automatically submit the unfinished session unless you resume it first.
+              </div>
+            </div>
+            <Link
+              to={`/exam/${activeAttempt._id}`}
+              className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0"
+            >
+              Resume Active Exam →
+            </Link>
+          </div>
+        )}
+
         {/* Subject Weightage Selection */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
           <div>
@@ -110,25 +135,29 @@ export default function MockTestsPage() {
               General Aptitude (15 Marks) is automatically included. Pick specific technical subjects or leave empty for full syllabus.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {syllabus.map((s) => {
-              const active = selectedSubjects.includes(s.subject);
-              return (
-                <button
-                  key={s.subject}
-                  type="button"
-                  onClick={() => toggleSubj(s.subject)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                    active
-                      ? "bg-blue-900 text-white border-blue-900"
-                      : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
-                  }`}
-                >
-                  {s.subject} ({s.count})
-                </button>
-              );
-            })}
-          </div>
+          {loadingSyllabus ? (
+            <div className="text-xs text-slate-500">Loading GATE {stream} technical subjects...</div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {syllabus.map((s) => {
+                const active = selectedSubjects.includes(s.subject);
+                return (
+                  <button
+                    key={s.subject}
+                    type="button"
+                    onClick={() => toggleSubj(s.subject)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                      active
+                        ? "bg-blue-900 text-white border-blue-900"
+                        : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    {s.subject} ({s.count})
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Official Weightage Blueprint Table */}
@@ -233,7 +262,7 @@ export default function MockTestsPage() {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => launchMock(m.title)}
+                onClick={() => launchMock(m.title, Boolean(activeAttempt))}
                 className="w-full py-2.5 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition disabled:opacity-60"
               >
                 <Play className="w-3.5 h-3.5" />

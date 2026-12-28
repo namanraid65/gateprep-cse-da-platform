@@ -22,7 +22,7 @@ import {
   Info,
   User,
 } from "lucide-react";
-import { apiRequest } from "../utils/api";
+import { apiRequest, getStoredToken } from "../utils/api";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import RichContent, { resolveAssetUrl } from "../components/RichContent";
@@ -67,6 +67,7 @@ export default function ExamCbtPage() {
   const [proctorWarning, setProctorWarning] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(!!document.fullscreenElement);
   const [proctorGateAccepted, setProctorGateAccepted] = useState(false);
+  const [syncState, setSyncState] = useState("synced"); // "synced" | "saving" | "offline"
 
   // Local editable response mirrors the currently active question
   const [selOpt, setSelOpt] = useState("");
@@ -80,27 +81,124 @@ export default function ExamCbtPage() {
   const lastViolationAtRef = useRef(0);
   const wasFullscreenRef = useRef(!!document.fullscreenElement);
   const fsTransitionUntilRef = useRef(0);
+  const draftHydratedRef = useRef(false);
+  const offlineQueueKey = `gateprep_exam_queue_${attemptId}`;
+
+  const readOfflineQueue = useCallback(() => {
+    try {
+      const raw = localStorage.getItem(offlineQueueKey);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }, [offlineQueueKey]);
+
+  const writeOfflineQueue = useCallback(
+    (qObj) => {
+      try {
+        if (!qObj || Object.keys(qObj).length === 0) {
+          localStorage.removeItem(offlineQueueKey);
+        } else {
+          localStorage.setItem(offlineQueueKey, JSON.stringify(qObj));
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
+    },
+    [offlineQueueKey]
+  );
+
+  const enqueueOfflineSave = useCallback(
+    (payload) => {
+      const cur = readOfflineQueue();
+      const prev = cur[String(payload.order)];
+      cur[String(payload.order)] = {
+        ...payload,
+        timeSpentDelta: Number(prev?.timeSpentDelta || 0) + Number(payload.timeSpentDelta || 0),
+        queuedAt: Date.now(),
+      };
+      writeOfflineQueue(cur);
+      setSyncState("offline");
+    },
+    [readOfflineQueue, writeOfflineQueue]
+  );
+
+  const flushOfflineQueue = useCallback(async () => {
+    const queue = readOfflineQueue();
+    const orders = Object.keys(queue);
+    if (!orders.length) {
+      setSyncState("synced");
+      return true;
+    }
+    setSyncState("saving");
+    let allOk = true;
+    const remaining = { ...queue };
+    for (const ordKey of orders) {
+      try {
+        const { queuedAt, ...payload } = queue[ordKey];
+        const res = await apiRequest(`/tests/${attemptId}/response`, {
+          method: "PUT",
+          body: payload,
+        });
+        if (res.serverNow) {
+          skewMsRef.current = new Date(res.serverNow).getTime() - Date.now();
+        }
+        delete remaining[ordKey];
+      } catch (err) {
+        if (err.status === 409 && err.data?.locked) {
+          writeOfflineQueue({});
+          navigate(`/result/${attemptId}`, { replace: true });
+          return false;
+        }
+        allOk = false;
+      }
+    }
+    writeOfflineQueue(remaining);
+    setSyncState(allOk ? "synced" : "offline");
+    return allOk;
+  }, [attemptId, navigate, readOfflineQueue, writeOfflineQueue]);
 
   const syncLocalDraftFromItem = (item) => {
     if (!item) return;
+    draftHydratedRef.current = false;
     setSelOpt(item.selectedOption || "");
     setSelOpts(Array.isArray(item.selectedOptions) ? item.selectedOptions : []);
     setNatVal(item.natAnswer || "");
     qStartTimeRef.current = Date.now();
+    queueMicrotask(() => {
+      draftHydratedRef.current = true;
+    });
   };
 
   const fetchAttemptState = useCallback(async () => {
     try {
       const data = await apiRequest(`/tests/${attemptId}`);
       if (data.attempt.status !== "IN_PROGRESS") {
+        writeOfflineQueue({});
         navigate(`/result/${attemptId}`, { replace: true });
         return;
       }
+      // Merge any unsynced offline saves from browser interruption / network drop
+      const pendingQueue = readOfflineQueue();
+      const mergedItems = data.items.map((it) => {
+        const qItem = pendingQueue[String(it.order)];
+        if (!qItem) return it;
+        return {
+          ...it,
+          status: qItem.status,
+          selectedOption: qItem.selectedOption,
+          selectedOptions: qItem.selectedOptions,
+          natAnswer: qItem.natAnswer,
+          timeSpentSeconds: (it.timeSpentSeconds || 0) + (qItem.timeSpentDelta || 0),
+        };
+      });
+
       setAttempt(data.attempt);
-      setItems(data.items);
-      const startIdx = Math.min(data.attempt.currentQuestionIndex || 0, Math.max(data.items.length - 1, 0));
+      setItems(mergedItems);
+      const startIdx = Math.min(data.attempt.currentQuestionIndex || 0, Math.max(mergedItems.length - 1, 0));
       setIdx(startIdx);
-      syncLocalDraftFromItem(data.items[startIdx]);
+      syncLocalDraftFromItem(mergedItems[startIdx]);
 
       const srvNow = new Date(data.attempt.serverNow).getTime();
       skewMsRef.current = srvNow - Date.now();
@@ -109,12 +207,16 @@ export default function ExamCbtPage() {
       setRemaining(rem);
       setProctorCount(data.attempt.proctoring?.tabSwitchCount || 0);
       setMaxStrikes(data.attempt.proctoring?.maxTabSwitches || 3);
+
+      if (Object.keys(pendingQueue).length > 0) {
+        flushOfflineQueue();
+      }
     } catch (err) {
       setNotice(err.message);
     } finally {
       setLoading(false);
     }
-  }, [attemptId, navigate]);
+  }, [attemptId, flushOfflineQueue, navigate, readOfflineQueue, writeOfflineQueue]);
 
   useEffect(() => {
     fetchAttemptState();
@@ -125,14 +227,16 @@ export default function ExamCbtPage() {
     autoSubmitTriggeredRef.current = true;
     setSaving(true);
     try {
+      await flushOfflineQueue();
       await apiRequest(`/tests/${attemptId}/submit`, { method: "POST" });
+      writeOfflineQueue({});
       navigate(`/result/${attemptId}`, { replace: true });
     } catch (err) {
       autoSubmitTriggeredRef.current = false;
       setNotice(err.message);
       setSaving(false);
     }
-  }, [attemptId, navigate]);
+  }, [attemptId, flushOfflineQueue, navigate, writeOfflineQueue]);
 
   // Live countdown synchronized to server deadline + periodic 25s server deadline verification
   useEffect(() => {
@@ -148,23 +252,31 @@ export default function ExamCbtPage() {
 
     const serverSync = setInterval(async () => {
       try {
+        await flushOfflineQueue();
         const res = await apiRequest(`/tests/${attemptId}/time`);
         if (res.status !== "IN_PROGRESS") {
+          writeOfflineQueue({});
           navigate(`/result/${attemptId}`, { replace: true });
         } else {
           skewMsRef.current = new Date(res.serverNow).getTime() - Date.now();
           deadlineMsRef.current = new Date(res.deadlineAt).getTime();
         }
       } catch {
-        // Ignore transient sync hiccup
+        setSyncState("offline");
       }
     }, 25000);
+
+    const onOnline = () => {
+      flushOfflineQueue();
+    };
+    window.addEventListener("online", onOnline);
 
     return () => {
       clearInterval(tick);
       clearInterval(serverSync);
+      window.removeEventListener("online", onOnline);
     };
-  }, [attempt, attemptId, handleSubmitExam, navigate]);
+  }, [attempt, attemptId, flushOfflineQueue, handleSubmitExam, navigate, writeOfflineQueue]);
 
   // Enter native browser fullscreen safely without ever blocking exam controls if Fullscreen API is unavailable/declined
   const enterFullscreen = useCallback((skipFullscreenRequest = false) => {
@@ -316,6 +428,115 @@ export default function ExamCbtPage() {
     return false;
   };
 
+  // Debounced background autosave whenever user edits an option or NAT answer (survives refresh / crash)
+  useEffect(() => {
+    if (!attempt || attempt.status !== "IN_PROGRESS" || !currentItem || !draftHydratedRef.current) return;
+    const sameOpt = selOpt === (currentItem.selectedOption || "");
+    const sameOpts =
+      JSON.stringify([...selOpts].sort()) === JSON.stringify([...(currentItem.selectedOptions || [])].sort());
+    const sameNat = natVal === (currentItem.natAnswer || "");
+    if (sameOpt && sameOpts && sameNat) return;
+
+    const timer = setTimeout(() => {
+      const keepMarked =
+        currentItem.status === "MARKED_FOR_REVIEW" || currentItem.status === "ANSWERED_AND_MARKED";
+      const answered = hasDraftAnswer(currentItem, selOpt, selOpts, natVal);
+      const nextStatus = keepMarked
+        ? answered
+          ? "ANSWERED_AND_MARKED"
+          : "MARKED_FOR_REVIEW"
+        : answered
+        ? "ANSWERED"
+        : "NOT_ANSWERED";
+
+      const deltaSec = Math.max(0, Math.round((Date.now() - qStartTimeRef.current) / 1000));
+      qStartTimeRef.current = Date.now();
+      const payload = {
+        order: currentItem.order,
+        status: nextStatus,
+        selectedOption: selOpt,
+        selectedOptions: selOpts,
+        natAnswer: natVal,
+        timeSpentDelta: deltaSec,
+        currentQuestionIndex: idx,
+      };
+      setItems((prev) =>
+        prev.map((it, i) =>
+          i === idx
+            ? {
+                ...it,
+                status: nextStatus,
+                selectedOption: selOpt,
+                selectedOptions: selOpts,
+                natAnswer: natVal,
+                timeSpentSeconds: (it.timeSpentSeconds || 0) + deltaSec,
+              }
+            : it
+        )
+      );
+      setSyncState("saving");
+      apiRequest(`/tests/${attemptId}/response`, { method: "PUT", body: payload })
+        .then((res) => {
+          if (res.serverNow) skewMsRef.current = new Date(res.serverNow).getTime() - Date.now();
+          setSyncState("synced");
+        })
+        .catch((err) => {
+          if (err.status === 409 && err.data?.locked) {
+            navigate(`/result/${attemptId}`, { replace: true });
+          } else {
+            enqueueOfflineSave(payload);
+          }
+        });
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [attempt, attemptId, currentItem, enqueueOfflineSave, idx, natVal, navigate, selOpt, selOpts]);
+
+  // Flush unsaved draft via keepalive fetch if browser tab is closed or refreshed mid-question
+  useEffect(() => {
+    if (!attempt || attempt.status !== "IN_PROGRESS" || !currentItem) return;
+    const onPageExit = () => {
+      if (autoSubmitTriggeredRef.current) return;
+      const keepMarked =
+        currentItem.status === "MARKED_FOR_REVIEW" || currentItem.status === "ANSWERED_AND_MARKED";
+      const answered = hasDraftAnswer(currentItem, selOpt, selOpts, natVal);
+      const nextStatus = keepMarked
+        ? answered
+          ? "ANSWERED_AND_MARKED"
+          : "MARKED_FOR_REVIEW"
+        : answered
+        ? "ANSWERED"
+        : "NOT_ANSWERED";
+      const deltaSec = Math.max(0, Math.round((Date.now() - qStartTimeRef.current) / 1000));
+      const payload = {
+        order: currentItem.order,
+        status: nextStatus,
+        selectedOption: selOpt,
+        selectedOptions: selOpts,
+        natAnswer: natVal,
+        timeSpentDelta: deltaSec,
+        currentQuestionIndex: idx,
+      };
+      enqueueOfflineSave(payload);
+      const token = getStoredToken();
+      const base = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+      try {
+        fetch(`${base}/api/tests/${attemptId}/response`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify(payload),
+          keepalive: true,
+        }).catch(() => {});
+      } catch {
+        // Offline queue already persisted in localStorage
+      }
+    };
+    window.addEventListener("pagehide", onPageExit);
+    return () => window.removeEventListener("pagehide", onPageExit);
+  }, [attempt, attemptId, currentItem, enqueueOfflineSave, idx, natVal, selOpt, selOpts]);
+
   const persistCurrentAndMove = async ({ nextIndex = idx, forceStatus = null, overrideDraft = null }) => {
     if (!currentItem || saving) return;
     const opt = overrideDraft ? overrideDraft.selectedOption : selOpt;
@@ -352,27 +573,33 @@ export default function ExamCbtPage() {
       syncLocalDraftFromItem(updatedItems[nextIndex]);
     }
 
+    const payload = {
+      order: currentItem.order,
+      status: computedStatus,
+      selectedOption: opt,
+      selectedOptions: optsArr,
+      natAnswer: nat,
+      timeSpentDelta: deltaSec,
+      currentQuestionIndex: nextIndex,
+    };
+
     try {
+      setSyncState("saving");
       const res = await apiRequest(`/tests/${attemptId}/response`, {
         method: "PUT",
-        body: {
-          order: currentItem.order,
-          status: computedStatus,
-          selectedOption: opt,
-          selectedOptions: optsArr,
-          natAnswer: nat,
-          timeSpentDelta: deltaSec,
-          currentQuestionIndex: nextIndex,
-        },
+        body: payload,
       });
       if (res.serverNow) {
         skewMsRef.current = new Date(res.serverNow).getTime() - Date.now();
       }
+      setSyncState("synced");
     } catch (err) {
       if (err.status === 409 && err.data?.locked) {
+        writeOfflineQueue({});
         navigate(`/result/${attemptId}`, { replace: true });
       } else {
-        setNotice(err.message);
+        enqueueOfflineSave(payload);
+        setNotice("Network hiccup — response saved locally and will auto-sync.");
       }
     }
   };
@@ -459,15 +686,27 @@ export default function ExamCbtPage() {
   return (
     <div className="h-screen flex flex-col bg-slate-100 dark:bg-slate-950 select-none">
       {/* Top GATE Header */}
-      <header className="bg-blue-950 text-white px-3 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between gap-2 sm:gap-4 border-b border-blue-900 shrink-0">
+      <header className="bg-blue-950 text-white px-2.5 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between gap-1.5 sm:gap-4 border-b border-blue-900 shrink-0 relative z-50">
         <div className="min-w-0 flex-1">
           <div className="hidden sm:block text-xs font-semibold text-blue-300 uppercase tracking-wider">
-            GATEPrep CSE CBT · IIT Pattern
+            GATEPrep {attempt?.stream || "CS"} CBT · IIT Pattern
           </div>
-          <div className="font-bold text-xs sm:text-base line-clamp-1">{attempt?.title}</div>
+          <div className="font-bold text-xs sm:text-base truncate">{attempt?.title}</div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
+          <div
+            className={`hidden xl:flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border ${
+              syncState === "offline"
+                ? "bg-amber-900/70 border-amber-500 text-amber-200"
+                : syncState === "saving"
+                ? "bg-blue-900/70 border-blue-500 text-blue-200"
+                : "bg-slate-900 border-slate-700 text-emerald-300"
+            }`}
+            title="Autosave & network sync status"
+          >
+            {syncState === "offline" ? "Offline Queued" : syncState === "saving" ? "Saving..." : "Autosaved"}
+          </div>
           <div
             className={`hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-bold border ${
               proctorCount > 0
@@ -494,53 +733,62 @@ export default function ExamCbtPage() {
           <button
             type="button"
             onClick={() => setQpModalOpen(true)}
-            className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded bg-blue-900 hover:bg-blue-800 text-xs font-semibold transition"
+            className="flex items-center gap-1 px-1.5 md:px-2.5 py-1.5 rounded bg-blue-900 hover:bg-blue-800 text-xs font-semibold transition"
             title="View Entire Question Paper"
+            aria-label="Question Paper"
           >
-            <FileText className="w-3.5 h-3.5" /> Question Paper
+            <FileText className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Question Paper</span>
           </button>
 
           <button
             type="button"
             onClick={() => setInstModalOpen(true)}
-            className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded bg-blue-900 hover:bg-blue-800 text-xs font-semibold transition"
+            className="flex items-center gap-1 px-1.5 md:px-2.5 py-1.5 rounded bg-blue-900 hover:bg-blue-800 text-xs font-semibold transition"
             title="View Examination Instructions"
+            aria-label="Instructions"
           >
-            <Info className="w-3.5 h-3.5" /> Instructions
+            <Info className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Instructions</span>
           </button>
 
           <button
             type="button"
             onClick={() => setCalcOpen((v) => !v)}
-            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-blue-900 hover:bg-blue-800 text-xs font-semibold transition"
+            className="flex items-center gap-1.5 px-1.5 sm:px-2.5 py-1.5 rounded bg-blue-900 hover:bg-blue-800 text-xs font-semibold transition"
+            title="Open Scientific Calculator"
+            aria-label="Calculator"
           >
-            <Calculator className="w-3.5 h-3.5" /> Calculator
+            <Calculator className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Calculator</span>
           </button>
 
           <button
             type="button"
             onClick={toggleTheme}
-            className="p-1.5 rounded bg-blue-900 hover:bg-blue-800"
+            className="hidden sm:inline-flex p-1.5 rounded bg-blue-900 hover:bg-blue-800"
             title="Toggle theme"
           >
             {dark ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4" />}
           </button>
 
           <div
-            className={`px-3 py-1.5 rounded-lg font-mono text-sm font-bold flex items-center gap-2 ${
+            className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg font-mono text-xs sm:text-sm font-bold flex items-center gap-1.5 sm:gap-2 ${
               isCriticalTime ? "bg-rose-600 animate-pulse" : "bg-slate-900 border border-blue-800"
             }`}
           >
-            <Clock className="w-4 h-4 text-emerald-400" />
+            <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400" />
             <span data-testid="exam-timer">{formatSeconds(remaining)}</span>
           </div>
 
           <button
             type="button"
             onClick={() => setSubmitModal(true)}
-            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 transition"
+            className="px-2.5 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-1 transition"
           >
-            <Send className="w-3.5 h-3.5" /> Submit Test
+            <Send className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Submit Test</span>
+            <span className="sm:hidden">Submit</span>
           </button>
 
           <button
@@ -825,8 +1073,8 @@ export default function ExamCbtPage() {
         {/* Right Question Palette Sidebar */}
         <aside
           className={`${
-            paletteOpen ? "fixed inset-y-0 right-0 z-40 flex" : "hidden lg:flex"
-          } w-80 flex-col bg-slate-50 dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shrink-0`}
+            paletteOpen ? "fixed top-[52px] bottom-0 right-0 z-40 flex lg:static lg:top-auto" : "hidden lg:flex"
+          } w-80 flex-col bg-slate-50 dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shrink-0 shadow-xl lg:shadow-none`}
         >
           {/* TCS iON Candidate Identity Header */}
           <div className="px-4 py-2.5 bg-blue-900/10 dark:bg-blue-950/50 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">

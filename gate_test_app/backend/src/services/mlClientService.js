@@ -1,6 +1,9 @@
 import { Question } from "../models/Question.js";
 import { TestAttempt } from "../models/TestAttempt.js";
 import { getActiveSyllabusConfig, getInSyllabusMongoConditions } from "./syllabusService.js";
+import { computeStudentSyllabusProgress } from "./syllabusProgressService.js";
+import { getMistakeNotebookData } from "./mistakeService.js";
+import { GATE_CS_STUDY_NOTES } from "../data/gateStudyNotes.js";
 
 const ML_SERVICE_URL = () => (process.env.ML_SERVICE_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
@@ -276,8 +279,226 @@ export async function selectAdaptiveQuestions({ userId, subjects = [], subtopics
   return { profile, items: scored.slice(0, count), fallback: true };
 }
 
-export async function semanticQuestionSearch({ query, topK = 8, subject = null }) {
-  const config = await getActiveSyllabusConfig("CS");
+const SEARCH_STOPWORDS = new Set([
+  "what", "which", "where", "when", "who", "whom", "whose", "why", "how",
+  "is", "are", "was", "were", "be", "been", "being", "am", "do", "does", "did",
+  "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+  "the", "and", "for", "with", "from", "into", "onto", "upon", "about", "over",
+  "under", "between", "among", "through", "during", "before", "after", "this",
+  "that", "these", "those", "there", "here", "then", "than", "also", "only",
+  "explain", "define", "definition", "meaning", "mean", "describe", "discuss",
+  "compare", "difference", "differences", "example", "examples", "please",
+  "give", "tell", "show", "help", "solve", "find", "calculate", "compute",
+  "determine", "evaluate", "following", "statement", "statements", "correct",
+  "incorrect", "true", "false", "gate", "cse", "question", "questions", "answer",
+  "topic", "concept", "step", "steps", "method", "used", "use", "using", "make",
+]);
+
+const SHORT_DOMAIN_TOKENS = new Set([
+  "lu", "dp", "os", "cn", "db", "er", "ip", "io", "tm", "np", "fk", "pk",
+  "l1", "l2", "c", "p", "r",
+]);
+
+const DOMAIN_SYNONYMS = {
+  lu: ["lu decomposition", "doolittle", "crout", "lower triangular", "upper triangular"],
+  decomposition: ["lu decomposition", "lossless", "bcnf", "3nf", "factorization"],
+  doolittle: ["lu decomposition", "crout"],
+  crout: ["lu decomposition", "doolittle"],
+  dp: ["dynamic programming", "memoization", "optimal substructure"],
+  tlb: ["translation lookaside", "emat", "paging", "page table"],
+  emat: ["effective memory access time", "tlb", "cache"],
+  bcnf: ["boyce-codd", "3nf", "functional dependency", "normalization"],
+  cfl: ["context-free", "pda", "pushdown", "chomsky"],
+  cfg: ["context-free grammar", "ambiguous", "ll(1)"],
+  mst: ["minimum spanning tree", "kruskal", "prim"],
+  cidr: ["subnet", "subnetting", "ip addressing"],
+  tcp: ["congestion", "slow start", "cwnd", "3-way"],
+  pipeline: ["pipelining", "hazard", "forwarding", "cpi"],
+  pipelining: ["pipeline", "hazard", "forwarding", "cpi"],
+  deadlock: ["coffman", "banker", "circular wait"],
+  paging: ["page table", "tlb", "virtual memory", "page fault"],
+  hashing: ["hash", "linear probing", "chaining", "collision"],
+};
+
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function stripHtmlClean(html) {
+  return String(html || "")
+    .replace(/<img[^>]*alt=["']([^"']+)["'][^>]*>/gi, " [$1] ")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Truncates plain/LaTeX text at a word/sentence boundary and avoids leaving unclosed $...$ spans.
+ */
+function smartTruncateMathSafe(text, maxLen = 400) {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  if (s.length <= maxLen) return s;
+
+  let cut = s.slice(0, maxLen);
+  const lastSpace = cut.lastIndexOf(" ");
+  if (lastSpace > Math.floor(maxLen * 0.6)) {
+    cut = cut.slice(0, lastSpace);
+  }
+
+  // Ensure inline/display $ delimiters stay balanced so KaTeX never breaks
+  const singleDollars = (cut.match(/(?<!\\)\$/g) || []).length;
+  if (singleDollars % 2 === 1) {
+    const lastDollar = cut.lastIndexOf("$");
+    if (lastDollar > 0) {
+      cut = cut.slice(0, lastDollar).trim();
+    }
+  }
+  return `${cut.replace(/[,:;\\-]+$/, "").trim()}...`;
+}
+
+function extractExplanationParts(explanationHtml) {
+  const raw = String(explanationHtml || "");
+  const conceptMatch = raw.match(/Concept\s*(?:&amp;|&)\s*Key Idea<\/div>\s*([\s\S]*?)<\/div>/i);
+  const stepsMatch = raw.match(/Step-by-Step Solution<\/div>\s*([\s\S]*?)<\/div>/i);
+  const fullText = stripHtmlClean(raw);
+  return {
+    conceptText: conceptMatch ? stripHtmlClean(conceptMatch[1]) : "",
+    stepsText: stepsMatch ? stripHtmlClean(stepsMatch[1]) : "",
+    fullText,
+  };
+}
+
+function tokenizeDomainQuery(query) {
+  const rawTokens = String(query || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_+-]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const tokens = [];
+  const seen = new Set();
+  for (const t of rawTokens) {
+    if (SEARCH_STOPWORDS.has(t)) continue;
+    if (t.length < 3 && !SHORT_DOMAIN_TOKENS.has(t)) continue;
+    if (!seen.has(t)) {
+      seen.add(t);
+      tokens.push(t);
+    }
+  }
+
+  const phrases = [];
+  for (let i = 0; i < tokens.length - 1; i++) {
+    phrases.push(`${tokens[i]} ${tokens[i + 1]}`);
+  }
+  const expanded = new Set(tokens);
+  for (const t of tokens) {
+    for (const syn of DOMAIN_SYNONYMS[t] || []) {
+      expanded.add(syn.toLowerCase());
+    }
+  }
+
+  return { tokens, phrases, expanded: [...expanded] };
+}
+
+function buildTokenRegex(tok) {
+  const esc = escapeRegex(tok);
+  if (tok.length <= 3 && /^[a-z0-9]+$/i.test(tok)) {
+    return new RegExp(`\\b${esc}\\b`, "i");
+  }
+  return new RegExp(esc, "i");
+}
+
+function searchStudyNotes(query, subject = null, limit = 2) {
+  const { tokens, phrases, expanded } = tokenizeDomainQuery(query);
+  if (!tokens.length && !subject) return [];
+
+  const subjLower = (subject || "").trim().toLowerCase();
+  const scored = [];
+  for (const note of GATE_CS_STUDY_NOTES) {
+    if (subjLower && note.subject.toLowerCase() !== subjLower) continue;
+    const kwBlob = (note.keywords || []).join(" ").toLowerCase();
+    const titleBlob = `${note.subject} ${note.topic} ${note.subtopic}`.toLowerCase();
+    const fullBlob = `${titleBlob} ${kwBlob} ${note.concept || ""} ${note.text || ""}`.toLowerCase();
+
+    let score = 0;
+    for (const p of phrases) {
+      if (titleBlob.includes(p)) score += 24;
+      else if (kwBlob.includes(p)) score += 18;
+      else if (fullBlob.includes(p)) score += 10;
+    }
+
+    let matchedCount = 0;
+    for (const t of tokens) {
+      const rx = buildTokenRegex(t);
+      if (rx.test(titleBlob)) {
+        score += 9;
+        matchedCount += 1;
+      } else if (rx.test(kwBlob)) {
+        score += 7;
+        matchedCount += 1;
+      } else if (rx.test(fullBlob)) {
+        score += 3;
+        matchedCount += 1;
+      }
+    }
+
+    for (const ex of expanded) {
+      if (!tokens.includes(ex) && fullBlob.includes(ex)) {
+        score += 2.5;
+      }
+    }
+
+    if (tokens.length > 0 && matchedCount > 0) {
+      score += (matchedCount / tokens.length) * 10;
+    }
+    if (subjLower && note.subject.toLowerCase() === subjLower && score === 0) {
+      score += 1;
+    }
+
+    if (score > 0) {
+      scored.push({
+        ...note,
+        similarity: Number(Math.min(0.98, Math.max(0.25, score / 28)).toFixed(4)),
+        _score: score,
+      });
+    }
+  }
+
+  scored.sort((a, b) => b._score - a._score);
+  return scored.slice(0, limit).map(({ _score, ...rest }) => rest);
+}
+
+function isConceptualDoubtQuery(question, questionUid = null) {
+  if (questionUid) return false;
+  const q = String(question || "").trim();
+  const qLower = q.toLowerCase();
+  const looksLikeExamItem =
+    /\(\s*[a-d]\s*\)/i.test(q) ||
+    /\boptions\s*:/i.test(q) ||
+    /\bwhich (?:one )?of the following\b/i.test(qLower) ||
+    /\[paste question/i.test(qLower);
+  if (looksLikeExamItem) return false;
+
+  return (
+    /^(?:what\s+(?:is|are)|define|explain|how\s+(?:does|do|is|are)|why\s+(?:is|are|do|does)|compare|difference\s+between|overview\s+of|tell\s+me\s+about)\b/i.test(
+      qLower
+    ) ||
+    (q.length <= 80 && !/\?.*\b(?:a|b|c|d)\b/i.test(qLower) && !/\bfind\s+the\s+value\b/i.test(qLower))
+  );
+}
+
+export async function semanticQuestionSearch({ query, topK = 8, subject = null, stream = "CS" }) {
+  const activeStream = "CS";
+  const config = await getActiveSyllabusConfig(activeStream);
   const disabledSubjects = new Set((config.subjects || []).filter((s) => !s.enabled).map((s) => s.name));
   const disabledSubtopics = new Set();
   for (const s of config.subjects || []) {
@@ -293,7 +514,7 @@ export async function semanticQuestionSearch({ query, topK = 8, subject = null }
     const res = await callMlService(
       "/semantic-search",
       "POST",
-      { query, top_k: Math.min(30, topK * 2), subject: subject || null, only_questions: true },
+      { query, top_k: Math.min(30, topK * 2), subject: subject || null, stream: activeStream, only_questions: true },
       6000
     );
     const filtered = (res.results || [])
@@ -301,85 +522,623 @@ export async function semanticQuestionSearch({ query, topK = 8, subject = null }
       .slice(0, topK);
     return { results: filtered, embeddingBackend: res.embedding_backend || "sentence-transformers", fallback: false };
   } catch {
-    // Graceful MongoDB regex/text fallback when Python ML service is unavailable
-    const terms = query
-      .split(/\s+/)
-      .map((t) => t.replace(/[^a-zA-Z0-9_+-]/g, ""))
-      .filter((t) => t.length >= 3)
-      .slice(0, 6);
+    // Word-boundary + phrase-ranked MongoDB hybrid search fallback when Python ML service is unavailable
+    const { tokens, phrases, expanded } = tokenizeDomainQuery(query);
+    if (!tokens.length && !subject) {
+      return { results: [], embeddingBackend: "mongodb-hybrid-fallback", fallback: true };
+    }
+
     const filter = {
       isValidated: true,
+      streams: activeStream,
       ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
     };
     if (subject) filter.subject = subject;
-    if (terms.length > 0) {
+
+    const regexPatterns = [];
+    for (const t of tokens.slice(0, 8)) {
+      const esc = escapeRegex(t);
+      regexPatterns.push(t.length <= 3 && /^[a-z0-9]+$/i.test(t) ? `\\b${esc}\\b` : esc);
+    }
+    for (const p of phrases.slice(0, 4)) {
+      regexPatterns.push(escapeRegex(p));
+    }
+
+    if (regexPatterns.length > 0) {
+      const combinedRx = regexPatterns.join("|");
       filter.$or = [
-        { topic: { $regex: terms.join("|"), $options: "i" } },
-        { subtopic: { $regex: terms.join("|"), $options: "i" } },
-        { stemHtml: { $regex: terms.join("|"), $options: "i" } },
+        { subtopic: { $regex: combinedRx, $options: "i" } },
+        { topic: { $regex: combinedRx, $options: "i" } },
+        { subject: { $regex: combinedRx, $options: "i" } },
+        { stemHtml: { $regex: combinedRx, $options: "i" } },
+        { explanationHtml: { $regex: combinedRx, $options: "i" } },
       ];
     }
+
     const docs = await Question.find(filter)
-      .limit(topK)
-      .select("uid subject topic subtopic year qtype marks difficulty stemHtml answerKey explanationHtml")
+      .limit(120)
+      .select("uid sourceType subject topic subtopic year qtype marks difficulty stemHtml answerKey explanationHtml")
       .lean();
+
+    const tokenRxs = tokens.map((t) => ({ tok: t, rx: buildTokenRegex(t) }));
+    const scoredDocs = [];
+
+    for (const d of docs) {
+      const stemPlain = stripHtmlClean(d.stemHtml);
+      const { conceptText, stepsText, fullText: expPlain } = extractExplanationParts(d.explanationHtml);
+      const subtopicLow = (d.subtopic || "").toLowerCase();
+      const topicLow = (d.topic || "").toLowerCase();
+      const subjectLow = (d.subject || "").toLowerCase();
+      const stemLow = stemPlain.toLowerCase();
+      const expLow = expPlain.toLowerCase();
+
+      let score = 0;
+      let matchedTokens = 0;
+
+      for (const p of phrases) {
+        if (subtopicLow.includes(p)) score += 22;
+        else if (topicLow.includes(p)) score += 16;
+        if (stemLow.includes(p)) score += 12;
+        if (expLow.includes(p)) score += 7;
+      }
+
+      for (const { rx } of tokenRxs) {
+        let hitHere = false;
+        if (rx.test(subtopicLow)) {
+          score += 7;
+          hitHere = true;
+        }
+        if (rx.test(topicLow)) {
+          score += 5;
+          hitHere = true;
+        }
+        if (rx.test(subjectLow)) {
+          score += 3;
+          hitHere = true;
+        }
+        if (rx.test(stemLow)) {
+          score += 3;
+          hitHere = true;
+        }
+        if (rx.test(expLow)) {
+          score += 1.5;
+          hitHere = true;
+        }
+        if (hitHere) matchedTokens += 1;
+      }
+
+      for (const ex of expanded) {
+        if (!tokens.includes(ex)) {
+          if (subtopicLow.includes(ex) || topicLow.includes(ex)) score += 4;
+          else if (stemLow.includes(ex) || expLow.includes(ex)) score += 1.5;
+        }
+      }
+
+      if (tokens.length > 0 && matchedTokens > 0) {
+        score += (matchedTokens / tokens.length) * 8;
+      } else if (subject && score === 0) {
+        score += 1;
+      }
+
+      if (score > 0) {
+        scoredDocs.push({
+          uid: d.uid,
+          kind: "question",
+          source_type: d.sourceType,
+          subject: d.subject,
+          topic: d.topic,
+          subtopic: d.subtopic,
+          year: d.year,
+          qtype: d.qtype,
+          marks: d.marks,
+          difficulty: d.difficulty,
+          stem_text: smartTruncateMathSafe(stemPlain, 380),
+          answer_key: d.answerKey,
+          concept_text: smartTruncateMathSafe(conceptText, 480),
+          steps_text: smartTruncateMathSafe(stepsText, 520),
+          explanation_text: smartTruncateMathSafe(expPlain, 480),
+          similarity: Number(Math.min(0.97, Math.max(0.15, score / 28)).toFixed(4)),
+          _score: score,
+        });
+      }
+    }
+
+    scoredDocs.sort((a, b) => b._score - a._score || (b.year || 0) - (a.year || 0));
+
     return {
-      results: docs.map((d) => ({
-        uid: d.uid,
-        kind: "question",
-        subject: d.subject,
-        topic: d.topic,
-        subtopic: d.subtopic,
-        year: d.year,
-        qtype: d.qtype,
-        marks: d.marks,
-        difficulty: d.difficulty,
-        stem_text: d.stemHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 420),
-        answer_key: d.answerKey,
-        explanation_text: (d.explanationHtml || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 380),
-        similarity: 0.5,
-      })),
-      embeddingBackend: "mongodb-keyword-fallback",
+      results: scoredDocs.slice(0, topK).map(({ _score, ...rest }) => rest),
+      embeddingBackend: "mongodb-hybrid-fallback",
       fallback: true,
     };
   }
 }
 
-export async function askAiTutor({ question, subject = null, topic = null, topK = 5 }) {
+export async function buildStudentTutorContext(userId, stream = "CS") {
+  const [profile, recentAttempts] = await Promise.all([
+    buildStudentMlProfile(userId),
+    TestAttempt.find({
+      userId,
+      status: { $in: ["SUBMITTED", "AUTO_SUBMITTED"] },
+    })
+      .sort({ submittedAt: -1, createdAt: -1 })
+      .limit(5)
+      .lean(),
+  ]);
+
+  const weakTopics = [...(profile.topic_performance || [])]
+    .filter((t) => (t.attempts || 0) > 0 && (t.accuracy < 70 || t.incorrect > 0))
+    .sort((a, b) => a.accuracy - b.accuracy || b.incorrect - a.incorrect)
+    .slice(0, 4);
+
+  const completedTopics = [...(profile.topic_performance || [])]
+    .filter((t) => t.accuracy >= 70 && (t.attempts || 0) >= 2)
+    .sort((a, b) => b.accuracy - a.accuracy)
+    .slice(0, 6)
+    .map((t) => t.topic);
+
+  const recentMistakes = [];
+  const wrongQIds = [];
+  for (const att of recentAttempts) {
+    for (const r of att.detailedResults || []) {
+      if (r.isAttempted && !r.isCorrect && wrongQIds.length < 5) {
+        wrongQIds.push({ qid: r.questionId, userAnswer: r.userAnswerDisplay, correctAnswer: r.correctAnswerDisplay });
+      }
+    }
+  }
+  if (wrongQIds.length > 0) {
+    const qDocs = await Question.find({ _id: { $in: wrongQIds.map((w) => w.qid) } })
+      .select("uid subject topic subtopic year sourceType")
+      .lean();
+    const qMap = new Map(qDocs.map((q) => [q._id.toString(), q]));
+    for (const w of wrongQIds) {
+      const q = qMap.get(w.qid.toString());
+      if (q) {
+        recentMistakes.push({
+          uid: q.uid,
+          subject: q.subject,
+          subtopic: q.subtopic || q.topic,
+          userAnswer: w.userAnswer,
+          correctAnswer: w.correctAnswer,
+        });
+      }
+    }
+  }
+
+  const mockTests = recentAttempts.filter((a) => a.mode === "FULL_MOCK" || a.mode === "PYQ_PAPER");
+  return {
+    stream,
+    overall_accuracy: Number((profile.prev_accuracy * 100).toFixed(1)),
+    mock_tests_count: mockTests.length,
+    weak_topics: weakTopics,
+    completed_topics: completedTopics,
+    recent_mistakes: recentMistakes,
+  };
+}
+
+const EXPRESS_MISCONCEPTION_RULES = [
+  {
+    keys: ["cfl", "context-free", "intersection", "complement"],
+    msg: "CFL Closure Trap: Context-Free Languages are NOT closed under intersection or complementation (only union, concatenation, Kleene star, reversal, and intersection with Regular languages).",
+  },
+  {
+    keys: ["a*", "admissible", "consistent", "graph"],
+    msg: "A* Search Trap: Admissibility guarantees optimality in Tree Search; Graph Search with a closed set requires Consistency (monotonicity).",
+  },
+  {
+    keys: ["bcnf", "3nf", "dependency", "lossless"],
+    msg: "Normalization Trap: 3NF always preserves both lossless join and dependencies; BCNF guarantees lossless join but may lose dependency preservation.",
+  },
+  {
+    keys: ["dijkstra", "negative"],
+    msg: "Dijkstra Negative Weight Trap: Dijkstra fails on negative edges because greedy node finalization assumes non-decreasing paths; use Bellman-Ford.",
+  },
+  {
+    keys: ["ridge", "lasso", "l2", "sparsity"],
+    msg: "Regularization Trap: L2 (Ridge) shrinks weights toward zero smoothly; L1 (Lasso) induces exact zero sparsity.",
+  },
+  {
+    keys: ["tlb", "level", "page table", "emat"],
+    msg: "Multi-Level Paging Trap: A k-level page table TLB miss costs TLB + (k + 1) * Mem accesses (k page lookups + 1 data access).",
+  },
+  {
+    keys: ["msq", "partial"],
+    msg: "GATE MSQ Rule: Zero partial credit is awarded in MSQs—all and only correct options must be selected.",
+  },
+  {
+    keys: ["lu", "doolittle", "crout", "decomposition"],
+    msg: "LU Convention Trap: Doolittle sets L_ii = 1, whereas Crout sets U_ii = 1. Always check which triangular matrix has unit diagonal first.",
+  },
+];
+
+async function tryNodeLlmTutor({ question, subject, topic, mode, userWrongAnswer, studentContext, contextBlocks }) {
+  const groqKey = (process.env.GROQ_API_KEY || "").trim();
+  const openaiKey = (process.env.OPENAI_API_KEY || "").trim();
+  if (!groqKey && !openaiKey) return null;
+
+  const isGroq = Boolean(groqKey);
+  const url = isGroq
+    ? "https://api.groq.com/openai/v1/chat/completions"
+    : "https://api.openai.com/v1/chat/completions";
+  const apiKey = isGroq ? groqKey : openaiKey;
+  const model = isGroq
+    ? process.env.GROQ_MODEL || "llama-3.3-70b-versatile"
+    : process.env.OPENAI_MODEL || "gpt-4o-mini";
+
+  const systemPrompt =
+    "You are GATEPrep Tutor — an expert GATE CSE coach (CS focus). " +
+    "Use clear, simple language, short paragraphs, and LaTeX ($...$ / $$...$$).\n" +
+    "Always structure answers in 5 sections:\n" +
+    "#### 1. Concept & Key Idea\n" +
+    "#### 2. Step-by-step Solution\n" +
+    "#### 3. Why Other Options Are Wrong (or Key Variants & Rules for conceptual doubts)\n" +
+    "#### 4. Common Trap / Shortcut\n" +
+    "#### 5. Final Answer\n" +
+    "Never fabricate official GATE PYQs or invent PYQ years/UIDs; cite ONLY retrieved UIDs.\n" +
+    `Mode: ${mode}`;
+
+  const userPrompt =
+    `Student Query: ${question}\n` +
+    `Subject/Topic: ${subject || "Any"} / ${topic || "Any"}\n` +
+    `Wrong Answer: ${userWrongAnswer || "None"}\n` +
+    `Weak Topics: ${(studentContext?.weak_topics || []).map((w) => w.topic).join(", ") || "None"}\n\n` +
+    `Verified Grounding Context:\n${contextBlocks.join("\n\n")}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        temperature: 0.25,
+        max_tokens: 900,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const content = data?.choices?.[0]?.message?.content?.trim();
+    if (!content) return null;
+    return { answer: content, provider: isGroq ? "groq" : "openai", model };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function detectExpressMisconceptions(question, wrongAnswer) {
+  const blob = `${question} ${wrongAnswer || ""}`.toLowerCase();
+  const hits = [];
+  for (const r of EXPRESS_MISCONCEPTION_RULES) {
+    if (r.keys.filter((k) => blob.includes(k)).length >= 2) hits.push(r.msg);
+  }
+  return hits.slice(0, 3);
+}
+
+export async function askAiTutor({
+  userId = null,
+  question,
+  subject = null,
+  topic = null,
+  topK = 5,
+  mode = "explain",
+  stream = "CS",
+  questionUid = null,
+  userWrongAnswer = null,
+}) {
+  const studentContext = userId ? await buildStudentTutorContext(userId, stream).catch(() => ({ stream })) : { stream };
+
+  // If referencing a specific bank question (e.g. from ResultReviewPage), fetch it directly so grounding is 100% exact
+  let pinnedQuestion = null;
+  if (questionUid) {
+    pinnedQuestion = await Question.findOne({ uid: questionUid })
+      .select("uid sourceType subject topic subtopic year qtype marks difficulty stemHtml options answerKey explanationHtml")
+      .lean();
+  }
+
+  // For practice_question mode, draw an actual verified practice/PYQ from the student's topic & stream first
+  let practiceQuestion = null;
+  if (mode === "practice_question") {
+    const config = await getActiveSyllabusConfig(stream);
+    const inSyllabusClauses = getInSyllabusMongoConditions(config);
+    const pFilter = {
+      isValidated: true,
+      streams: stream,
+      ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
+    };
+    if (subject) pFilter.subject = subject;
+    if (topic) pFilter.$or = [{ topic: new RegExp(topic, "i") }, { subtopic: new RegExp(topic, "i") }];
+    const pool = await Question.find(pFilter).limit(20).lean();
+    if (pool.length > 0) {
+      const picked = pool[Math.floor(Math.random() * pool.length)];
+      practiceQuestion = {
+        uid: picked.uid,
+        sourceType: picked.sourceType,
+        isOfficialPyq: picked.sourceType === "PYQ",
+        year: picked.year,
+        subject: picked.subject,
+        topic: picked.topic,
+        subtopic: picked.subtopic,
+        qtype: picked.qtype,
+        marks: picked.marks,
+        difficulty: picked.difficulty,
+        stemHtml: picked.stemHtml,
+        options: picked.options,
+        answerKey: picked.answerKey,
+        explanationHtml: picked.explanationHtml,
+      };
+    }
+  }
+
+  const enrichedQuery = pinnedQuestion
+    ? `${pinnedQuestion.subject} ${pinnedQuestion.subtopic} ${pinnedQuestion.stemHtml.replace(/<[^>]+>/g, " ").slice(0, 260)} | Student doubt: ${question}`
+    : question;
+
   try {
     const res = await callMlService(
       "/tutor/ask",
       "POST",
-      { question, subject: subject || null, topic: topic || null, top_k: topK },
+      {
+        question: enrichedQuery,
+        subject: subject || pinnedQuestion?.subject || null,
+        topic: topic || pinnedQuestion?.subtopic || null,
+        top_k: topK,
+        mode,
+        stream,
+        student_context: studentContext,
+        user_wrong_answer: userWrongAnswer || null,
+      },
       25000
     );
-    return { ...res, fallback: false };
-  } catch {
-    const { results, embeddingBackend } = await semanticQuestionSearch({
-      query: `${subject || ""} ${topic || ""} ${question}`,
-      topK,
-      subject,
-    });
-    const citations = results
-      .slice(0, 3)
-      .map(
-        (r, i) =>
-          `**Reference ${i + 1} (${r.uid} · ${r.topic} / ${r.subtopic}):**\n` +
-          `- Question: ${r.stem_text.slice(0, 240)}\n` +
-          `- Official Answer: \`${r.answer_key}\`\n` +
-          `- Explanation: ${r.explanation_text.slice(0, 320)}`
-      )
-      .join("\n\n");
     return {
-      answer:
-        `### GATEPrep Fallback Tutor Summary\n\n` +
-        `*(The Python RAG/LLM microservice is offline, so retrieved official GATE CSE references from MongoDB are shown directly.)*\n\n` +
-        (citations || "No close PYQs matched those keywords. Try mentioning specific GATE topics like Dijkstra, BCNF, Paging, or LR(1)."),
-      provider: "express_fallback",
-      model: "mongodb-keyword-retriever",
+      ...res,
+      student_context: studentContext,
+      practice_question: practiceQuestion,
+      fallback: false,
+    };
+  } catch {
+    const searchQuery = [subject || pinnedQuestion?.subject || "", topic || pinnedQuestion?.subtopic || "", question]
+      .filter(Boolean)
+      .join(" ");
+
+    const [matchedNotes, searchRes] = await Promise.all([
+      Promise.resolve(searchStudyNotes(searchQuery, subject || pinnedQuestion?.subject || null, 2)),
+      semanticQuestionSearch({
+        query: searchQuery,
+        topK,
+        subject: subject || pinnedQuestion?.subject || null,
+        stream,
+      }),
+    ]);
+
+    const { results, embeddingBackend } = searchRes;
+
+    const mergedQuestions = pinnedQuestion
+      ? [
+          {
+            uid: pinnedQuestion.uid,
+            kind: "question",
+            source_type: pinnedQuestion.sourceType,
+            subject: pinnedQuestion.subject,
+            topic: pinnedQuestion.topic,
+            subtopic: pinnedQuestion.subtopic,
+            year: pinnedQuestion.year,
+            qtype: pinnedQuestion.qtype,
+            marks: pinnedQuestion.marks,
+            stem_text: smartTruncateMathSafe(stripHtmlClean(pinnedQuestion.stemHtml), 380),
+            answer_key: pinnedQuestion.answerKey,
+            ...(() => {
+              const parts = extractExplanationParts(pinnedQuestion.explanationHtml);
+              return {
+                concept_text: smartTruncateMathSafe(parts.conceptText, 480),
+                steps_text: smartTruncateMathSafe(parts.stepsText, 520),
+                explanation_text: smartTruncateMathSafe(parts.fullText, 500),
+              };
+            })(),
+            similarity: 1.0,
+          },
+          ...results.filter((r) => r.uid !== pinnedQuestion.uid),
+        ].slice(0, topK)
+      : results;
+
+    const mergedResults = [...matchedNotes, ...mergedQuestions].slice(0, topK + 2);
+
+    const isSprintReq = /7-day|7 day|study plan|micro-drill/i.test(question);
+    const topMatchScore = Math.max(
+      ...mergedResults.map((r) => Number(r.similarity || 0)),
+      0
+    );
+
+    if (!subject && !pinnedQuestion && !isSprintReq && mergedResults.length === 0 && topMatchScore < 0.15) {
+      return {
+        answer:
+          "### Out of GATE CSE Scope\n\n" +
+          "Your query did not closely match a **GATE CSE (CS)** syllabus topic, study note, or verified PYQ.\n\n" +
+          "Try specifying a subject or GATE concept (e.g., **LU Decomposition, Eigenvalues, BCNF, Deadlocks, TLB EMAT, Pipelining, Dijkstra, Context-Free Languages, or TCP Congestion Control**).",
+        provider: "relevance_guard",
+        model: "domain-scope-check",
+        embedding_backend: embeddingBackend,
+        mode,
+        hints: [],
+        misconceptions: [],
+        recommended_topics: [],
+        student_context: studentContext,
+        practice_question: practiceQuestion,
+        retrieved_context: [],
+        fallback: true,
+      };
+    }
+
+    const misconceptions = detectExpressMisconceptions(question, userWrongAnswer);
+    if (userWrongAnswer && mergedQuestions[0] && String(mergedQuestions[0].answer_key).toUpperCase() !== userWrongAnswer.toUpperCase()) {
+      misconceptions.push(
+        `Your choice \`${userWrongAnswer}\` does not match the verified key \`${mergedQuestions[0].answer_key}\` for \`${mergedQuestions[0].uid}\`—check boundary conditions or option-by-option constraints below.`
+      );
+    }
+
+    const topNote = matchedNotes[0] || null;
+    const topQ = mergedQuestions[0] || null;
+
+    const hints = [
+      topNote
+        ? `Hint 1 (Concept & Formula): ${topNote.concept || topNote.text.split(". ")[0]}`
+        : topQ
+        ? `Hint 1 (Concept & Formula): Focus on **${topQ.subject} -> ${topQ.subtopic}**. Write down the governing definition or invariant before plugging numbers.`
+        : "Hint 1: Identify the exact GATE CSE subject formula and constraints before evaluating options.",
+      topQ?.concept_text
+        ? `Hint 2 (Method Clue): ${smartTruncateMathSafe(topQ.concept_text, 220)}`
+        : topQ?.explanation_text
+        ? `Hint 2 (First Step): ${smartTruncateMathSafe(topQ.explanation_text.split(".")[0], 200)}.`
+        : "Hint 2: Test a minimal $2\\times 2$ or $n=1$ case to verify invariants.",
+    ];
+
+    const recommendedTopics = (studentContext.weak_topics || []).slice(0, 3).map((wt) => ({
+      subject: wt.subject,
+      topic: wt.topic,
+      reason: `Weak area (${wt.accuracy}% accuracy, ${wt.incorrect} wrong)`,
+    }));
+    if (topQ && recommendedTopics.length < 3) {
+      recommendedTopics.push({
+        subject: topQ.subject,
+        topic: topQ.subtopic || topQ.topic,
+        reason: "Direct PYQ drill for this topic",
+      });
+    }
+
+    const isConceptDoubt = isConceptualDoubtQuery(question, questionUid);
+    const contextBlocks = mergedResults.slice(0, 5).map((item, idx) =>
+      item.kind === "study_note"
+        ? `[Verified Note ${idx + 1} | ${item.subject} / ${item.subtopic}]: ${item.concept || item.text}\nSteps: ${item.steps || ""}`
+        : `[Verified Question ${item.uid} | ${item.subject} -> ${item.subtopic}]: ${item.stem_text}\nAnswer: ${item.answer_key}\nExplanation: ${item.explanation_text}`
+    );
+
+    const llmRes = await tryNodeLlmTutor({
+      question,
+      subject: subject || topNote?.subject || topQ?.subject || null,
+      topic: topic || topNote?.subtopic || topQ?.subtopic || null,
+      mode,
+      userWrongAnswer,
+      studentContext,
+      contextBlocks,
+    });
+
+    let answerText;
+    let usedProvider = "express_rag";
+    let usedModel = "grounded-faculty-rag";
+
+    if (llmRes?.answer) {
+      answerText = llmRes.answer;
+      usedProvider = llmRes.provider;
+      usedModel = llmRes.model;
+    } else if (mode === "hint_first") {
+      answerText =
+        `### Guided Faculty Hints (Attempt Before Full Solution)\n\n` +
+        hints.map((h) => `- **${h}**`).join("\n") +
+        `\n\n*Try solving using these two hints first, then switch to **Full Faculty Explanation** to verify your solution and option analysis.*`;
+    } else if (mode === "practice_question" && practiceQuestion) {
+      const srcTag = practiceQuestion.isOfficialPyq
+        ? `Official GATE ${practiceQuestion.year} PYQ (${practiceQuestion.uid})`
+        : `Verified Practice Question — Non-PYQ (${practiceQuestion.uid})`;
+      answerText =
+        `### Topic Practice Challenge (${practiceQuestion.subject} · ${practiceQuestion.subtopic})\n\n` +
+        `**Source:** ${srcTag} · **Type:** ${practiceQuestion.qtype} (${practiceQuestion.marks}M)\n\n` +
+        `Solve the interactive question card below, then reveal the verified answer and step-by-step explanation!`;
+    } else {
+      const focusSubject = subject || topNote?.subject || topQ?.subject || "GATE CSE";
+      const focusTopic = topNote?.subtopic || topQ?.subtopic || topQ?.topic || "Core Concept";
+      const miscSection = misconceptions.length
+        ? `#### Misconception Check\n${misconceptions.map((m) => `- ${m}`).join("\n")}\n\n`
+        : "";
+
+      if (isConceptDoubt && topNote) {
+        const refList = mergedQuestions
+          .slice(0, 3)
+          .map((r) => {
+            const badge = r.year ? `Official GATE ${r.year} PYQ` : "Verified Practice";
+            return `- **\`${r.uid}\` (${badge} · ${r.subtopic || r.topic}):** ${smartTruncateMathSafe(r.stem_text, 180)} *(Key: \`${r.answer_key}\`)*`;
+          })
+          .join("\n");
+
+        answerText =
+          `### GATEPrep Tutor — ${focusSubject}: ${focusTopic}\n\n` +
+          miscSection +
+          `#### 1. Concept & Key Idea\n${topNote.concept}\n\n` +
+          `#### 2. Step-by-Step Method & Worked Example\n${topNote.steps}\n\n` +
+          `#### 3. Key Variants, Rules & Complexity\n${topNote.variants || topNote.text}\n\n` +
+          `#### 4. Common Trap / Shortcut\n- ${topNote.trap}\n\n` +
+          `#### 5. Final Takeaway & Practice Anchor\n` +
+          `Master the core invariant for **${focusTopic}** above and immediately test yourself on the verified GATE CSE questions matched in the Sources panel` +
+          (refList ? `:\n${refList}` : ".");
+      } else {
+        const conceptBody =
+          topNote?.concept ||
+          topQ?.concept_text ||
+          (topQ ? `This problem tests **${topQ.subject} -> ${topQ.subtopic || topQ.topic}**.` : "Identify the governing theorem and constraints first.");
+        const stepsBody =
+          topQ?.steps_text ||
+          topQ?.explanation_text ||
+          topNote?.steps ||
+          "Apply the relevant GATE CSE formula step-by-step and verify edge cases.";
+        const citations = mergedQuestions
+          .slice(0, 3)
+          .map((r, i) => {
+            const badge =
+              r.source_type === "MANUAL_VERIFIED"
+                ? "Verified Practice (Non-PYQ)"
+                : r.year
+                ? `Official GATE ${r.year} PYQ`
+                : "Official GATE PYQ";
+            return (
+              `**Reference ${i + 1} (\`${r.uid}\` · ${badge} · ${r.topic} / ${r.subtopic}):**\n` +
+              `- **Problem:** ${smartTruncateMathSafe(r.stem_text, 240)}\n` +
+              `- **Verified Answer:** \`${r.answer_key}\`\n` +
+              `- **Solution Note:** ${smartTruncateMathSafe(r.concept_text || r.explanation_text, 340)}`
+            );
+          })
+          .join("\n\n");
+
+        answerText =
+          `### GATEPrep Tutor — Structured GATE CSE Breakdown (${focusSubject})\n\n` +
+          miscSection +
+          `#### 1. Concept & Key Idea\n${conceptBody}\n\n` +
+          `#### 2. Step-by-Step Solution\n${stepsBody}\n\n` +
+          `#### 3. Why Other Options Are Wrong\n` +
+          (topQ?.qtype === "MCQ" || topQ?.qtype === "MSQ"
+            ? `Check each option against the invariants in Step 2—distractors typically violate boundary conditions, strict inequalities, or closure assumptions.`
+            : `For NAT or open questions, verify sign, unit diagonal conventions, and boundary constraints ($n=0, 1$).`) +
+          `\n\n#### 4. Common Trap / Shortcut\n- ${topNote?.trap || misconceptions[0] || "Double-check edge cases and conventions before finalizing."}\n\n` +
+          `#### 5. Final Answer\n` +
+          (isConceptDoubt
+            ? `Use the verified derivation above and practice the matched **${focusTopic}** references below.`
+            : topQ
+            ? `**\`${topQ.answer_key}\`** *(verified key for \`${topQ.uid}\`)*`
+            : "Review the verified references below.") +
+          (citations ? `\n\n#### Verified GATE CSE References\n\n${citations}` : "");
+      }
+    }
+
+    return {
+      answer: answerText,
+      provider: usedProvider,
+      model: usedModel,
       embedding_backend: embeddingBackend,
-      retrieved_context: results,
-      fallback: true,
+      mode,
+      hints,
+      misconceptions,
+      recommended_topics: recommendedTopics,
+      student_context: studentContext,
+      practice_question: practiceQuestion,
+      retrieved_context: mergedResults,
+      fallback: usedProvider === "express_rag",
     };
   }
 }
@@ -442,6 +1201,7 @@ async function buildFiveYearSubtopicCatalog(stream = "CS") {
 
 export async function generateStudyPlanFromMl({
   userId,
+  stream = "CS",
   days = 14,
   dailyMinutes = 90,
   studyDaysPerWeek = 7,
@@ -449,10 +1209,30 @@ export async function generateStudyPlanFromMl({
   subjectConfidence = {},
   strategy = "auto",
 }) {
-  const [profile, highYieldCatalog] = await Promise.all([
+  const validStream = "CS";
+  const [profile, highYieldCatalog, syllabusData, mistakeData] = await Promise.all([
     buildStudentMlProfile(userId),
-    buildFiveYearSubtopicCatalog("CS").catch(() => []),
+    buildFiveYearSubtopicCatalog(validStream).catch(() => []),
+    computeStudentSyllabusProgress(userId, validStream).catch(() => null),
+    getMistakeNotebookData(userId, { stream: validStream, status: "unresolved" }).catch(() => null),
   ]);
+
+  const syllabusStatusMap = {};
+  for (const s of syllabusData?.subjects || []) {
+    for (const t of s.topics || []) {
+      for (const sb of t.subtopics || []) {
+        syllabusStatusMap[sb.subtopic.toLowerCase()] = sb.status;
+        syllabusStatusMap[`${s.subject}::${sb.subtopic}`.toLowerCase()] = sb.status;
+      }
+    }
+  }
+
+  const mistakeCountMap = {};
+  for (const mt of mistakeData?.stats?.byTopic || []) {
+    const tName = (mt.topic || "").toLowerCase();
+    if (tName) mistakeCountMap[tName] = (mistakeCountMap[tName] || 0) + (mt.unresolved || mt.count || 0);
+  }
+
   try {
     const res = await callMlService(
       "/study-plan",
@@ -466,6 +1246,8 @@ export async function generateStudyPlanFromMl({
         priority_subjects: prioritySubjects,
         subject_confidence: subjectConfidence,
         strategy,
+        syllabus_status: syllabusStatusMap,
+        mistake_counts: mistakeCountMap,
       },
       15000
     );
@@ -562,7 +1344,10 @@ export async function generateStudyPlanFromMl({
         appearance_pct: t1.appearance_pct || 0,
         potential_gain: t1.potential_gain || 0,
         activity_type: d % 2 === 1 ? "CONCEPT_REVIEW" : "TIMED_DRILL",
-        title: `${t1.topic}: ${d % 2 === 1 ? "Concept Mastery & Guided PYQs" : "Spaced Recall #1 (Timed Drill)"}`,
+        revision_stage: d % 2 === 1 ? "INITIAL" : "DAY_1",
+        title: `${t1.topic}: ${d % 2 === 1 ? "Initial Learning & Guided PYQs" : "Day 1 Revision (Timed Drill)"}`,
+        reason: `Weak/high-yield topic (${Math.round(t1.accuracy || 50)}% acc${mistakeCountMap[(t1.topic || "").toLowerCase()] ? `, ${mistakeCountMap[(t1.topic || "").toLowerCase()]} mistakes` : ""})`,
+        mistake_count: mistakeCountMap[(t1.topic || "").toLowerCase()] || 0,
         target_difficulty: d <= 4 ? "Easy" : "Medium",
         estimated_minutes: blockMins,
         recommended_questions: [],
@@ -581,7 +1366,10 @@ export async function generateStudyPlanFromMl({
           appearance_pct: t2.appearance_pct || 0,
           potential_gain: t2.potential_gain || 0,
           activity_type: "SPACED_REVISION",
-          title: `${t2.topic}: Spaced Recall #2 (Mixed PYQ Revision)`,
+          revision_stage: d >= 15 ? "DAY_15" : d >= 7 ? "DAY_7" : "DAY_3",
+          title: `${t2.topic}: Day ${d >= 15 ? 15 : d >= 7 ? 7 : 3} Revision (Mixed PYQs)`,
+          reason: "Spaced repetition recall to lock formula retention",
+          mistake_count: mistakeCountMap[(t2.topic || "").toLowerCase()] || 0,
           target_difficulty: "Hard",
           estimated_minutes: secondMins,
           recommended_questions: [],

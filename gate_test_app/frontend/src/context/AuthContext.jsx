@@ -43,18 +43,18 @@ export function AuthProvider({ children }) {
     return data.user;
   };
 
-  const loginWithGoogle = async (credential, targetStream = "CS") => {
+  const loginWithGoogle = async (credential) => {
     const data = await apiRequest("/auth/google", {
       method: "POST",
-      body: { credential, targetStream },
+      body: { credential, targetStream: "CS" },
     });
     setStoredToken(data.token);
     setUser(data.user);
     return data.user;
   };
 
-  const updateStream = async (targetStream) => {
-    const data = await apiRequest("/auth/profile", { method: "PATCH", body: { targetStream } });
+  const updateStream = async () => {
+    const data = await apiRequest("/auth/profile", { method: "PATCH", body: { targetStream: "CS" } });
     setUser(data.user);
     return data.user;
   };

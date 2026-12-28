@@ -10,7 +10,7 @@ export default function RegisterPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [targetStream, setTargetStream] = useState("CS");
+  const targetStream = "CS";
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -83,6 +83,12 @@ export default function RegisterPage() {
               onChange={(e) => setPassword(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm outline-none focus:ring-2 focus:ring-blue-600"
             />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Exam Stream</label>
+            <div className="py-2 px-3 rounded-lg border bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200 text-xs font-bold">
+              GATE CSE (Computer Science &amp; Engineering)
+            </div>
           </div>
           <button
             type="submit"

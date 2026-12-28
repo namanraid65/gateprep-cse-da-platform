@@ -2,7 +2,8 @@ import mongoose from "mongoose";
 
 /**
  * SDD Collection: STUDY_PLAN
- * Stores spaced-repetition study schedules & daily/weekly completion progress for a student.
+ * Stores spaced-repetition study schedules (Initial -> Day 1 -> 3 -> 7 -> 15 -> 30),
+ * manual tasks, recommendation reasons, and rescheduling history.
  */
 const studyTaskSchema = new mongoose.Schema(
   {
@@ -16,7 +17,12 @@ const studyTaskSchema = new mongoose.Schema(
     appearancePct: { type: Number, default: 0 },
     potentialGain: { type: Number, default: 0 },
     activityType: { type: String, default: "CONCEPT_REVIEW" },
+    revisionStage: { type: String, default: "INITIAL" }, // INITIAL | DAY_1 | DAY_3 | DAY_7 | DAY_15 | DAY_30 | MOCK | MANUAL
     title: { type: String, required: true },
+    reason: { type: String, default: "" },
+    source: { type: String, enum: ["AUTO", "MANUAL"], default: "AUTO" },
+    mistakeCount: { type: Number, default: 0 },
+    rescheduledFromDate: { type: String, default: "" },
     targetDifficulty: { type: String, default: "Medium" },
     estimatedMinutes: { type: Number, default: 45 },
     recommendedQuestions: { type: [mongoose.Schema.Types.Mixed], default: [] },
@@ -29,6 +35,7 @@ const studyTaskSchema = new mongoose.Schema(
 const studyPlanSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    stream: { type: String, enum: ["CS", "DA"], default: "CS" },
     title: { type: String, default: "Personalized Spaced-Repetition GATE Plan" },
     durationDays: { type: Number, default: 14 },
     dailyMinutes: { type: Number, default: 90 },
@@ -44,5 +51,6 @@ const studyPlanSchema = new mongoose.Schema(
 );
 
 studyPlanSchema.index({ userId: 1, status: 1, createdAt: -1 });
+studyPlanSchema.index({ userId: 1, stream: 1, status: 1, createdAt: -1 });
 
 export const StudyPlan = mongoose.model("StudyPlan", studyPlanSchema);

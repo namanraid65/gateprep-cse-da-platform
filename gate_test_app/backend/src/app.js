@@ -11,6 +11,8 @@ import questionRoutes from "./routes/questionRoutes.js";
 import testRoutes from "./routes/testRoutes.js";
 import analyticsRoutes from "./routes/analyticsRoutes.js";
 import aiRoutes from "./routes/aiRoutes.js";
+import syllabusProgressRoutes from "./routes/syllabusProgressRoutes.js";
+import mistakeRoutes from "./routes/mistakeRoutes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_DIR = path.resolve(__dirname, "../../assets");
@@ -48,6 +50,8 @@ export function createApp() {
   app.use("/api/tests", testRoutes);
   app.use("/api/analytics", analyticsRoutes);
   app.use("/api/ai", aiRoutes);
+  app.use("/api/syllabus-progress", syllabusProgressRoutes);
+  app.use("/api/mistakes", mistakeRoutes);
 
   // Serve built React frontend in single-service production deployments
   if (process.env.NODE_ENV === "production" && fs.existsSync(path.join(FRONTEND_DIST, "index.html"))) {

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { Question } from "../models/Question.js";
 import { SyllabusConfig } from "../models/SyllabusConfig.js";
 import { User } from "../models/User.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAdmin } from "../middleware/auth.js";
 import { computeNegativeMarks } from "../services/testGeneratorService.js";
 import {
   buildBlueprintFromConfig,
@@ -18,6 +18,9 @@ const router = express.Router();
 // Hierarchical Syllabus & PYQ Paper Metadata (driven dynamically by SyllabusConfig)
 router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
   try {
+    if (req.query.stream && req.query.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
     const stream = "CS";
     const config = await getActiveSyllabusConfig(stream);
     const inSyllabusClauses =
@@ -85,7 +88,14 @@ router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
       }));
 
     const papers = await Question.aggregate([
-      { $match: { sourceType: "PYQ", isValidated: true, paperId: { $ne: "" } } },
+      {
+        $match: {
+          sourceType: "PYQ",
+          isValidated: true,
+          streams: stream,
+          paperId: { $ne: "" },
+        },
+      },
       {
         $group: {
           _id: { paperId: "$paperId", year: "$year", session: "$session" },
@@ -123,6 +133,9 @@ router.get("/meta/syllabus", requireAuth, async (req, res, next) => {
 // Get full editable yearly syllabus configuration (including excluded / legacy subjects & counts)
 router.get("/meta/syllabus-config", requireAuth, async (req, res, next) => {
   try {
+    if (req.query.stream && req.query.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
     const stream = "CS";
     const config = await getActiveSyllabusConfig(stream);
     const countsAgg = await Question.aggregate([
@@ -169,8 +182,12 @@ const syllabusConfigSchema = z.object({
   ),
 });
 
-router.put("/meta/syllabus-config", requireAuth, async (req, res, next) => {
+router.put("/meta/syllabus-config", requireAuth, requireAdmin, async (req, res, next) => {
   try {
+    if (req.body?.stream && req.body.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
     const parsed = syllabusConfigSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid syllabus configuration" });
@@ -182,8 +199,8 @@ router.put("/meta/syllabus-config", requireAuth, async (req, res, next) => {
       order: s.order ?? idx,
     }));
     const updated = await SyllabusConfig.findOneAndUpdate(
-      { stream: "CS" },
-      { stream: "CS", examYear, title, subjects: normalizedSubjects, updatedBy: req.user.name || "User" },
+      { stream },
+      { stream, examYear, title, subjects: normalizedSubjects, updatedBy: req.user.name || "User" },
       { upsert: true, new: true }
     ).lean();
     res.json({ config: updated });
@@ -192,9 +209,13 @@ router.put("/meta/syllabus-config", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/meta/syllabus-config/reset", requireAuth, async (req, res, next) => {
+router.post("/meta/syllabus-config/reset", requireAuth, requireAdmin, async (req, res, next) => {
   try {
-    const config = await resetSyllabusConfig("CS", req.user.name || "User");
+    if (req.body?.stream && req.body.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
+    const config = await resetSyllabusConfig(stream, req.user.name || "User");
     res.json({ config });
   } catch (err) {
     next(err);
@@ -204,6 +225,9 @@ router.post("/meta/syllabus-config/reset", requireAuth, async (req, res, next) =
 // 5-Year / 10-Year Historical PYQ Subject Marks & Subtopic Probability Analysis
 router.get("/meta/weightage-analysis", requireAuth, async (req, res, next) => {
   try {
+    if (req.query.stream && req.query.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
     const stream = "CS";
     const windowYears = Math.min(20, Math.max(1, Number(req.query.years) || 5));
     const config = await getActiveSyllabusConfig(stream);
@@ -402,14 +426,18 @@ router.get("/meta/weightage-analysis", requireAuth, async (req, res, next) => {
 // Count matching questions for Custom Test preview
 router.get("/meta/count", requireAuth, async (req, res, next) => {
   try {
-    const config = await getActiveSyllabusConfig("CS");
+    if (req.query.stream && req.query.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
+    const config = await getActiveSyllabusConfig(stream);
     const inSyllabusClauses =
       req.query.includeOutOfSyllabus === "true" ? [] : getInSyllabusMongoConditions(config);
     const query = {
       isValidated: true,
+      streams: "CS",
       ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
     };
-    if (req.query.stream) query.streams = req.query.stream;
     if (req.query.subjects) query.subject = { $in: String(req.query.subjects).split("|").filter(Boolean) };
     if (req.query.topics) query.topic = { $in: String(req.query.topics).split("|").filter(Boolean) };
     if (req.query.subtopics) query.subtopic = { $in: String(req.query.subtopics).split("|").filter(Boolean) };
@@ -434,16 +462,22 @@ router.get("/bookmarks/list", requireAuth, async (req, res, next) => {
   }
 });
 
-// Browse Question Bank (paginated, filterable, respects active syllabus by default)
+// Browse Question Bank (paginated, filterable, respects active syllabus & stream by default)
 router.get("/", requireAuth, async (req, res, next) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
-    const config = await getActiveSyllabusConfig("CS");
+    if (req.query.stream && req.query.stream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
+    }
+    const stream = "CS";
+    const config = await getActiveSyllabusConfig(stream);
     const inSyllabusClauses =
       req.query.includeOutOfSyllabus === "true" ? [] : getInSyllabusMongoConditions(config);
-    const query = inSyllabusClauses.length ? { $and: [...inSyllabusClauses] } : {};
-    if (req.query.stream) query.streams = req.query.stream;
+    const query = {
+      streams: stream,
+      ...(inSyllabusClauses.length ? { $and: [...inSyllabusClauses] } : {}),
+    };
     if (req.query.subject) query.subject = req.query.subject;
     if (req.query.topic) query.topic = req.query.topic;
     if (req.query.subtopic) query.subtopic = req.query.subtopic;
@@ -480,7 +514,7 @@ router.get("/", requireAuth, async (req, res, next) => {
 });
 
 const createQuestionSchema = z.object({
-  streams: z.array(z.enum(["CS", "DA"])).min(1).default(["CS"]),
+  streams: z.array(z.enum(["CS"])).min(1).default(["CS"]),
   sourceType: z.enum(["MANUAL_VERIFIED", "AI_GENERATED"]).default("MANUAL_VERIFIED"),
   subject: z.string().min(2),
   topic: z.string().min(2),
@@ -504,7 +538,7 @@ const createQuestionSchema = z.object({
 });
 
 // Add question (Manual verified or AI-generated awaiting validation; NEVER labeled PYQ)
-router.post("/", requireAuth, async (req, res, next) => {
+router.post("/", requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const parsed = createQuestionSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -516,17 +550,29 @@ router.post("/", requireAuth, async (req, res, next) => {
       if (!opts.A?.html?.trim() || !opts.B?.html?.trim() || !opts.C?.html?.trim() || !opts.D?.html?.trim()) {
         return res.status(400).json({ error: "All 4 options (A, B, C, D) are required for MCQ and MSQ questions" });
       }
+      const keyNorm = d.answerKey.trim();
+      const isMta = /mta|marks\s*to\s*all/i.test(keyNorm);
+      if (!isMta) {
+        if (d.qtype === "MCQ" && !/^[A-D](\s+OR\s+[A-D])*$/i.test(keyNorm)) {
+          return res.status(400).json({ error: "MCQ answerKey must be A-D (or 'A OR C')" });
+        }
+        if (d.qtype === "MSQ" && !/^[A-D](\s*[;,]\s*[A-D])*$/i.test(keyNorm)) {
+          return res.status(400).json({ error: "MSQ answerKey must contain option letters A-D separated by ';' or ',' (e.g. 'A; C')" });
+        }
+      }
     }
 
     let natMin = null;
     let natMax = null;
     if (d.qtype === "NAT") {
       const rng = parseNatRanges(d.answerKey);
-      if (!rng.ranges.length) {
+      if (!rng.isMTA && !rng.ranges.length) {
         return res.status(400).json({ error: "NAT answerKey must be a number or range (e.g. '42' or '1.2 to 1.4')" });
       }
-      natMin = rng.ranges[0][0];
-      natMax = rng.ranges[0][1];
+      if (rng.ranges.length) {
+        natMin = Math.min(...rng.ranges.map((r) => r[0]));
+        natMax = Math.max(...rng.ranges.map((r) => r[1]));
+      }
     }
 
     const uid = `${d.sourceType === "AI_GENERATED" ? "AI" : "MAN"}|${Date.now()}|${Math.floor(Math.random() * 9000 + 1000)}`;
@@ -570,7 +616,7 @@ router.post("/", requireAuth, async (req, res, next) => {
 });
 
 // Independent validation endpoint for AI-generated practice questions
-router.post("/:id/validate", requireAuth, async (req, res, next) => {
+router.post("/:id/validate", requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const q = await Question.findById(req.params.id);
     if (!q) return res.status(404).json({ error: "Question not found" });
@@ -581,11 +627,21 @@ router.post("/:id/validate", requireAuth, async (req, res, next) => {
       if (!["A", "B", "C", "D"].every((k) => q.options?.[k]?.html?.trim())) {
         checks.push("Missing options A-D");
       }
-      if (q.qtype === "MCQ" && !/^[A-D]$/i.test(q.answerKey.trim())) {
-        checks.push("MCQ answer must be single letter A-D");
+      const keyNorm = q.answerKey.trim();
+      const isMta = /mta|marks\s*to\s*all/i.test(keyNorm);
+      if (!isMta) {
+        if (q.qtype === "MCQ" && !/^[A-D](\s+OR\s+[A-D])*$/i.test(keyNorm)) {
+          checks.push("MCQ answer must be letter A-D (or 'A OR C')");
+        }
+        if (q.qtype === "MSQ" && !/^[A-D](\s*[;,]\s*[A-D])*$/i.test(keyNorm)) {
+          checks.push("MSQ answer must contain letters A-D separated by ';' or ','");
+        }
       }
-    } else if (parseNatRanges(q.answerKey).ranges.length === 0) {
-      checks.push("Invalid NAT numerical range");
+    } else {
+      const rng = parseNatRanges(q.answerKey);
+      if (!rng.isMTA && rng.ranges.length === 0) {
+        checks.push("Invalid NAT numerical range");
+      }
     }
     if (checks.length > 0) {
       return res.status(400).json({ error: `Validation checks failed: ${checks.join(", ")}` });

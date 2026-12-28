@@ -20,6 +20,7 @@ import AiTutorPage from "./pages/AiTutorPage";
 import StudyPlannerPage from "./pages/StudyPlannerPage";
 import SyllabusSettingsPage from "./pages/SyllabusSettingsPage";
 import TrendsAnalysisPage from "./pages/TrendsAnalysisPage";
+import MistakeNotebookPage from "./pages/MistakeNotebookPage";
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
@@ -52,6 +53,7 @@ export default function App() {
             <Route path="/result/:attemptId" element={<ProtectedRoute><ResultReviewPage /></ProtectedRoute>} />
             <Route path="/analytics" element={<ProtectedRoute><AnalyticsPage /></ProtectedRoute>} />
             <Route path="/history" element={<ProtectedRoute><HistoryPage /></ProtectedRoute>} />
+            <Route path="/mistakes" element={<ProtectedRoute><MistakeNotebookPage /></ProtectedRoute>} />
             <Route path="/bookmarks" element={<ProtectedRoute><BookmarksPage /></ProtectedRoute>} />
             <Route path="/question-bank" element={<ProtectedRoute><QuestionBankPage /></ProtectedRoute>} />
             <Route path="/adaptive-test" element={<ProtectedRoute><AdaptiveTestPage /></ProtectedRoute>} />

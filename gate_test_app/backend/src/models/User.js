@@ -11,6 +11,20 @@ const userSchema = new mongoose.Schema(
     targetStream: { type: String, enum: ["CS", "DA"], default: "CS" },
     role: { type: String, enum: ["student", "admin"], default: "student" },
     bookmarks: [{ type: mongoose.Schema.Types.ObjectId, ref: "Question" }],
+    completedSubtopics: { type: [String], default: [] },
+    mistakeNotes: [
+      {
+        questionId: { type: mongoose.Schema.Types.ObjectId, ref: "Question", required: true },
+        note: { type: String, default: "", maxlength: 1000 },
+        errorTag: {
+          type: String,
+          enum: ["Conceptual Gap", "Calculation Error", "Formula Forgotten", "Misread Question", "Time Pressure"],
+          default: "Conceptual Gap",
+        },
+        resolved: { type: Boolean, default: false },
+        updatedAt: { type: Date, default: Date.now },
+      },
+    ],
   },
   { timestamps: true }
 );

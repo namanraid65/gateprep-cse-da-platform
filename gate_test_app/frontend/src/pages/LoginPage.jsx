@@ -54,7 +54,7 @@ export default function LoginPage() {
 
         <h2 className="text-lg font-semibold mb-1">Sign in to your account</h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
-          Practice 2,000+ PYQs &amp; curated questions with realistic GATE marking and analytics.
+          Practice 1,985 official PYQs &amp; curated GATE CSE questions with realistic GATE marking and analytics.
         </p>
 
         {error && (

@@ -37,9 +37,10 @@ function formatUser(user) {
     id: user._id,
     name: user.name,
     email: user.email,
-    targetStream: user.targetStream,
+    targetStream: "CS",
     role: user.role,
     bookmarks: user.bookmarks,
+    completedSubtopics: user.completedSubtopics || [],
     authProvider: user.authProvider || "local",
     avatarUrl: user.avatarUrl || "",
   };
@@ -49,7 +50,7 @@ const registerSchema = z.object({
   name: z.string().min(2).max(80),
   email: z.string().email(),
   password: z.string().min(6).max(100),
-  targetStream: z.enum(["CS", "DA"]).optional().default("CS"),
+  targetStream: z.enum(["CS"]).optional().default("CS"),
 });
 
 const loginSchema = z.object({
@@ -59,7 +60,7 @@ const loginSchema = z.object({
 
 const googleLoginSchema = z.object({
   credential: z.string().min(10, "Invalid Google credential"),
-  targetStream: z.enum(["CS", "DA"]).optional().default("CS"),
+  targetStream: z.enum(["CS"]).optional().default("CS"),
 });
 
 router.get("/google/config", (req, res) => {
@@ -121,7 +122,7 @@ router.post("/google", async (req, res, next) => {
         googleId,
         authProvider: "google",
         avatarUrl,
-        targetStream: parsed.data.targetStream || "CS",
+        targetStream: "CS",
       });
     }
 
@@ -152,7 +153,7 @@ router.post("/register", async (req, res, next) => {
       email: email.toLowerCase().trim(),
       passwordHash,
       authProvider: "local",
-      targetStream,
+      targetStream: "CS",
     });
     const token = signToken(user);
     res.status(201).json({
@@ -206,13 +207,38 @@ router.patch("/profile", requireAuth, async (req, res, next) => {
     if (name && typeof name === "string" && name.trim().length >= 2) {
       req.user.name = name.trim().slice(0, 80);
     }
-    if (targetStream === "CS" || targetStream === "DA") {
-      req.user.targetStream = targetStream;
+    if (targetStream !== undefined && targetStream !== "CS") {
+      return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
     }
+    req.user.targetStream = "CS";
     await req.user.save();
     res.json({
       user: formatUser(req.user),
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Personal student syllabus progress tracking (per-subtopic mark studied/completed)
+router.patch("/syllabus-progress", requireAuth, async (req, res, next) => {
+  try {
+    const { keys, completed } = req.body || {};
+    if (!Array.isArray(keys) || keys.length === 0 || typeof completed !== "boolean") {
+      return res.status(400).json({ error: "keys (non-empty array) and completed (boolean) are required" });
+    }
+    const cleanKeys = keys
+      .filter((k) => typeof k === "string" && k.trim().length > 0 && k.length <= 250)
+      .slice(0, 120);
+
+    const existing = new Set(req.user.completedSubtopics || []);
+    for (const k of cleanKeys) {
+      if (completed) existing.add(k);
+      else existing.delete(k);
+    }
+    req.user.completedSubtopics = [...existing];
+    await req.user.save();
+    res.json({ completedSubtopics: req.user.completedSubtopics, user: formatUser(req.user) });
   } catch (err) {
     next(err);
   }
