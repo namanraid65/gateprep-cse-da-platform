@@ -11,17 +11,26 @@ export default function MockTestsPage() {
   const stream = "CS";
   const [syllabus, setSyllabus] = useState([]);
   const [blueprint, setBlueprint] = useState(null);
+  const [fiveYrBySubj, setFiveYrBySubj] = useState({});
   const [selectedSubjects, setSelectedSubjects] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    apiRequest(`/questions/meta/syllabus?stream=${stream}`)
-      .then((res) => {
+    Promise.all([
+      apiRequest(`/questions/meta/syllabus?stream=${stream}`),
+      apiRequest(`/questions/meta/weightage-analysis?years=5`).catch(() => null),
+    ])
+      .then(([res, tr]) => {
         setSyllabus(
           (res.syllabus || []).filter((s) => s.subject !== "General Aptitude")
         );
         setBlueprint(res.blueprint || null);
+        if (tr?.subjects) {
+          const map = {};
+          for (const s of tr.subjects) map[s.subject] = s;
+          setFiveYrBySubj(map);
+        }
       })
       .catch(console.error);
   }, [stream]);
@@ -135,6 +144,10 @@ export default function MockTestsPage() {
                   <Link to="/syllabus" className="text-blue-700 dark:text-blue-400 font-semibold hover:underline">
                     Customize Syllabus
                   </Link>
+                  {" · "}
+                  <Link to="/trends" className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline">
+                    View Full 5-Year Trends &amp; Subtopics →
+                  </Link>
                 </p>
               </div>
               <span className="px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
@@ -149,19 +162,26 @@ export default function MockTestsPage() {
                     <th className="py-2 px-3">1-Mark Qs</th>
                     <th className="py-2 px-3">2-Mark Qs</th>
                     <th className="py-2 px-3">Total Qs</th>
-                    <th className="py-2 pl-3 text-right">Marks / Weight</th>
+                    <th className="py-2 px-3">5Y Avg / Est.</th>
+                    <th className="py-2 pl-3 text-right">Blueprint Weight</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {blueprint.sections.map((r) => (
-                    <tr key={r.subject}>
-                      <td className="py-2 pr-4 font-semibold text-slate-800 dark:text-slate-200">{r.subject}</td>
-                      <td className="py-2 px-3">{r.m1}</td>
-                      <td className="py-2 px-3">{r.m2}</td>
-                      <td className="py-2 px-3 font-semibold">{r.totalQs}</td>
-                      <td className="py-2 pl-3 text-right font-bold text-blue-800 dark:text-blue-300">{r.marks}M ({r.marks}%)</td>
-                    </tr>
-                  ))}
+                  {blueprint.sections.map((r) => {
+                    const fy = fiveYrBySubj[r.subject];
+                    return (
+                      <tr key={r.subject}>
+                        <td className="py-2 pr-4 font-semibold text-slate-800 dark:text-slate-200">{r.subject}</td>
+                        <td className="py-2 px-3">{r.m1}</td>
+                        <td className="py-2 px-3">{r.m2}</td>
+                        <td className="py-2 px-3 font-semibold">{r.totalQs}</td>
+                        <td className="py-2 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">
+                          {fy ? `${fy.avgMarks}M (${fy.estMarksRange})` : "—"}
+                        </td>
+                        <td className="py-2 pl-3 text-right font-bold text-blue-800 dark:text-blue-300">{r.marks}M ({r.marks}%)</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

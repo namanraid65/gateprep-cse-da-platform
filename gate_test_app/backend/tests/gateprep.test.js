@@ -510,5 +510,19 @@ describe("Dynamic Yearly Syllabus & Out-of-Syllabus Exclusion", () => {
       .set("Authorization", `Bearer ${token}`);
     expect(resetRes.status).toBe(200);
     expect(resetRes.body.config.examYear).toBe(2027);
+
+    // Verify 5-year weightage & high-probability subtopic analysis endpoint
+    await Question.updateMany(
+      { uid: { $in: ["TEST|MCQ1", "TEST|MCQ2", "TEST|NAT2"] } },
+      { $set: { paperId: "2024_CS1", year: 2024 } }
+    );
+    const trendRes = await request(app)
+      .get("/api/questions/meta/weightage-analysis?years=5")
+      .set("Authorization", `Bearer ${token}`);
+    expect(trendRes.status).toBe(200);
+    expect(trendRes.body.paperCount).toBeGreaterThanOrEqual(1);
+    expect(Array.isArray(trendRes.body.subjects)).toBe(true);
+    expect(trendRes.body.subjects.some((s) => s.subject === "Algorithms")).toBe(true);
+    expect(trendRes.body.highProbabilitySubtopics.length).toBeGreaterThanOrEqual(1);
   });
 });

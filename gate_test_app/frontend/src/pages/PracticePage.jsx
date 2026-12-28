@@ -12,6 +12,7 @@ export default function PracticePage() {
 
   const [syllabus, setSyllabus] = useState([]);
   const [expanded, setExpanded] = useState({});
+  const [trendMap, setTrendMap] = useState({ subjects: {}, subtopics: {} });
   const [loading, setLoading] = useState(true);
   const [startingId, setStartingId] = useState("");
   const [qCount, setQCount] = useState(15);
@@ -22,8 +23,11 @@ export default function PracticePage() {
 
   useEffect(() => {
     setLoading(true);
-    apiRequest(`/questions/meta/syllabus?stream=${stream}`)
-      .then((res) => {
+    Promise.all([
+      apiRequest(`/questions/meta/syllabus?stream=${stream}`),
+      apiRequest(`/questions/meta/weightage-analysis?years=5`).catch(() => null),
+    ])
+      .then(([res, tr]) => {
         const list = res.syllabus || [];
         setSyllabus(list);
         const allOpen = {};
@@ -31,6 +35,17 @@ export default function PracticePage() {
           allOpen[s.subject] = true;
         }
         setExpanded(allOpen);
+        if (tr?.subjects) {
+          const sMap = {};
+          const stMap = {};
+          for (const s of tr.subjects) {
+            sMap[s.subject] = s;
+            for (const st of s.subtopics || []) {
+              stMap[`${s.subject}::${st.subtopic}`] = st;
+            }
+          }
+          setTrendMap({ subjects: sMap, subtopics: stMap });
+        }
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
@@ -162,7 +177,14 @@ export default function PracticePage() {
                     >
                       {isOpen ? <ChevronDown className="w-4 h-4 text-blue-700" /> : <ChevronRight className="w-4 h-4 text-slate-400" />}
                       <div>
-                        <div className="font-bold text-slate-900 dark:text-white text-sm sm:text-base">{subjObj.subject}</div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-slate-900 dark:text-white text-sm sm:text-base">{subjObj.subject}</span>
+                          {trendMap.subjects[subjObj.subject] && (
+                            <span className="px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300 text-[10px] font-bold">
+                              5Y Avg: {trendMap.subjects[subjObj.subject].avgMarks}M · Est. {trendMap.subjects[subjObj.subject].estMarksRange}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-xs text-slate-500">
                           {subjObj.topics.length > 1 ? `${subjObj.topics.length} topics · ` : ""}
                           {subtopicCount} subtopic{subtopicCount === 1 ? "" : "s"} · {subjObj.count} verified questions
@@ -237,6 +259,19 @@ export default function PracticePage() {
                                     </div>
                                     <div className="mt-1.5 flex flex-wrap gap-1.5 text-[10px] text-slate-500">
                                       <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-semibold">{subObj.count} Qs</span>
+                                      {trendMap.subtopics[`${subjObj.subject}::${subObj.subtopic}`]?.appearancePct >= 60 && (
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded font-bold ${
+                                            trendMap.subtopics[`${subjObj.subject}::${subObj.subtopic}`].appearancePct >= 85
+                                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                                              : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                                          }`}
+                                          title="5-Year Paper Appearance Rate & Average Marks"
+                                        >
+                                          {trendMap.subtopics[`${subjObj.subject}::${subObj.subtopic}`].appearancePct}% 5Y (~
+                                          {trendMap.subtopics[`${subjObj.subject}::${subObj.subtopic}`].avgMarks}M)
+                                        </span>
+                                      )}
                                       <span>MCQ {subObj.mcq}</span>
                                       {subObj.msq > 0 && <span>MSQ {subObj.msq}</span>}
                                       {subObj.nat > 0 && <span>NAT {subObj.nat}</span>}

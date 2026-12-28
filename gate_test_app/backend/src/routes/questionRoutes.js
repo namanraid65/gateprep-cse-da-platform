@@ -201,6 +201,204 @@ router.post("/meta/syllabus-config/reset", requireAuth, async (req, res, next) =
   }
 });
 
+// 5-Year / 10-Year Historical PYQ Subject Marks & Subtopic Probability Analysis
+router.get("/meta/weightage-analysis", requireAuth, async (req, res, next) => {
+  try {
+    const stream = "CS";
+    const windowYears = Math.min(20, Math.max(1, Number(req.query.years) || 5));
+    const config = await getActiveSyllabusConfig(stream);
+    const inSyllabusClauses = getInSyllabusMongoConditions(config);
+    const disabledSubjects = new Set((config.subjects || []).filter((s) => !s.enabled).map((s) => s.name));
+    const disabledSubtopics = new Set();
+    for (const s of config.subjects || []) {
+      for (const t of s.topics || []) {
+        for (const sb of t.subtopics || []) {
+          if (!s.enabled || !t.enabled || !sb.enabled) disabledSubtopics.add(sb.name);
+        }
+      }
+    }
+
+    const rawPyqs = await Question.find({
+      sourceType: "PYQ",
+      isValidated: true,
+      streams: stream,
+      paperId: { $ne: "" },
+      year: { $ne: null },
+    })
+      .select("paperId year subject topic subtopic marks qtype")
+      .lean();
+
+    const byPaperAll = new Map();
+    for (const q of rawPyqs) {
+      const pk = `${q.year}::${q.paperId}`;
+      if (!byPaperAll.has(pk)) byPaperAll.set(pk, { year: q.year, paperId: q.paperId, items: [] });
+      byPaperAll.get(pk).items.push(q);
+    }
+
+    // Prefer full-length 100-mark GATE papers (>= 60 Qs); fallback to all papers if tiny test DB
+    const allPapers = [...byPaperAll.values()];
+    const fullPapers = allPapers.filter((p) => p.items.length >= 60);
+    const candidatePapers = fullPapers.length ? fullPapers : allPapers;
+
+    if (!candidatePapers.length) {
+      return res.json({
+        years: windowYears,
+        fromYear: null,
+        toYear: null,
+        paperCount: 0,
+        papers: [],
+        subjects: [],
+        highProbabilitySubtopics: [],
+      });
+    }
+
+    const toYear = Math.max(...candidatePapers.map((p) => p.year));
+    const fromYear = toYear - windowYears + 1;
+    const winPapers = candidatePapers
+      .filter((p) => p.year >= fromYear && p.year <= toYear)
+      .sort((a, b) => a.year - b.year || a.paperId.localeCompare(b.paperId));
+    const paperCount = winPapers.length || 1;
+
+    // Also compute 10-year comparison baseline when viewing 5-year window
+    const fromYear10 = toYear - 10 + 1;
+    const win10Papers = candidatePapers.filter((p) => p.year >= fromYear10 && p.year <= toYear);
+    const tenYearSubjAvg = new Map();
+    if (win10Papers.length) {
+      const sSum10 = new Map();
+      for (const p of win10Papers) {
+        for (const q of p.items) {
+          if (disabledSubjects.has(q.subject) || disabledSubtopics.has(q.subtopic)) continue;
+          sSum10.set(q.subject, (sSum10.get(q.subject) || 0) + (q.marks || 0));
+        }
+      }
+      for (const [subj, m] of sSum10.entries()) {
+        tenYearSubjAvg.set(subj, Number((m / win10Papers.length).toFixed(2)));
+      }
+    }
+
+    const activeSubjectNames = new Set(
+      (config.subjects || []).filter((s) => s.enabled).map((s) => s.name)
+    );
+    const subjPaperMarks = new Map();
+    const subjTotalQs = new Map();
+    const subtopicAgg = new Map();
+
+    for (const sName of activeSubjectNames) {
+      subjPaperMarks.set(sName, []);
+      subjTotalQs.set(sName, 0);
+    }
+
+    for (const p of winPapers) {
+      const paperSubjMarks = new Map();
+      for (const q of p.items) {
+        if (disabledSubjects.has(q.subject) || disabledSubtopics.has(q.subtopic)) continue;
+        if (!subjPaperMarks.has(q.subject)) {
+          subjPaperMarks.set(q.subject, new Array(winPapers.indexOf(p)).fill(0));
+          subjTotalQs.set(q.subject, 0);
+        }
+        const m = q.marks || 0;
+        paperSubjMarks.set(q.subject, (paperSubjMarks.get(q.subject) || 0) + m);
+        subjTotalQs.set(q.subject, (subjTotalQs.get(q.subject) || 0) + 1);
+
+        const stKey = `${q.subject}::${q.topic}::${q.subtopic}`;
+        if (!subtopicAgg.has(stKey)) {
+          subtopicAgg.set(stKey, {
+            subject: q.subject,
+            topic: q.topic,
+            subtopic: q.subtopic,
+            papers: new Set(),
+            totalQs: 0,
+            totalMarks: 0,
+          });
+        }
+        const entry = subtopicAgg.get(stKey);
+        entry.papers.add(p.paperId);
+        entry.totalQs += 1;
+        entry.totalMarks += m;
+      }
+
+      for (const sName of subjPaperMarks.keys()) {
+        subjPaperMarks.get(sName).push(paperSubjMarks.get(sName) || 0);
+      }
+    }
+
+    const subtopicsBySubj = new Map();
+    const allSubtopicStats = [];
+    for (const d of subtopicAgg.values()) {
+      const paperHits = d.papers.size;
+      const appearancePct = Number(((paperHits / paperCount) * 100).toFixed(1));
+      const avgMarks = Number((d.totalMarks / paperCount).toFixed(2));
+      const row = {
+        subject: d.subject,
+        topic: d.topic,
+        subtopic: d.subtopic,
+        paperHits,
+        paperCount,
+        appearancePct,
+        avgMarks,
+        totalQs: d.totalQs,
+        totalMarks: d.totalMarks,
+      };
+      allSubtopicStats.push(row);
+      if (!subtopicsBySubj.has(d.subject)) subtopicsBySubj.set(d.subject, []);
+      subtopicsBySubj.get(d.subject).push(row);
+    }
+
+    for (const list of subtopicsBySubj.values()) {
+      list.sort((a, b) => b.appearancePct - a.appearancePct || b.avgMarks - a.avgMarks);
+    }
+
+    const subjects = [];
+    for (const [sName, marksArr] of subjPaperMarks.entries()) {
+      if (!marksArr.length) continue;
+      const sumM = marksArr.reduce((a, b) => a + b, 0);
+      const avgMarks = Number((sumM / paperCount).toFixed(2));
+      if (avgMarks === 0 && (subtopicsBySubj.get(sName) || []).length === 0) continue;
+      const minMarks = Math.min(...marksArr);
+      const maxMarks = Math.max(...marksArr);
+      const avgQs = Number(((subjTotalQs.get(sName) || 0) / paperCount).toFixed(1));
+      const avg10 = tenYearSubjAvg.get(sName) ?? avgMarks;
+      const diff = Number((avgMarks - avg10).toFixed(2));
+      const trend = sName === "General Aptitude" ? "Fixed" : diff >= 0.35 ? "Rising" : diff <= -0.35 ? "Lower" : "Steady";
+      const estLow = sName === "General Aptitude" ? 15 : Math.max(minMarks, Math.floor(avgMarks));
+      const estHigh = sName === "General Aptitude" ? 15 : Math.min(maxMarks, Math.max(estLow + 1, Math.ceil(avgMarks) + 1));
+
+      subjects.push({
+        subject: sName,
+        avgMarks,
+        tenYearAvgMarks: avg10,
+        minMarks,
+        maxMarks,
+        avgQs,
+        estLow,
+        estHigh,
+        estMarksRange: estLow === estHigh ? `${estLow}M` : `${estLow}–${estHigh}M`,
+        trend,
+        subtopics: subtopicsBySubj.get(sName) || [],
+      });
+    }
+
+    subjects.sort((a, b) => b.avgMarks - a.avgMarks);
+
+    const highProbabilitySubtopics = allSubtopicStats
+      .filter((s) => s.appearancePct >= 60)
+      .sort((a, b) => b.appearancePct - a.appearancePct || b.avgMarks - a.avgMarks);
+
+    res.json({
+      years: windowYears,
+      fromYear,
+      toYear,
+      paperCount,
+      papers: winPapers.map((p) => p.paperId),
+      subjects,
+      highProbabilitySubtopics,
+      inSyllabusApplied: inSyllabusClauses.length > 0,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Count matching questions for Custom Test preview
 router.get("/meta/count", requireAuth, async (req, res, next) => {
   try {
