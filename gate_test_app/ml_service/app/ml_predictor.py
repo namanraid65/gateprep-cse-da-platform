@@ -111,6 +111,13 @@ OUT_OF_SYLLABUS_LA_SUBTOPICS = {
     "dimension",
 }
 OUT_OF_SYLLABUS_LA_PYQ_UIDS = {"2014_CS3|15", "2007_CS|27"}
+OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS = {
+    "2008_CS|21",
+    "2013_CS|23",
+    "2014_CS3|56",
+    "2015_CS3|36",
+}
+OUT_OF_SYLLABUS_PYQ_UIDS = OUT_OF_SYLLABUS_LA_PYQ_UIDS | OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS
 
 SYNTHETIC_GENERATION_NOTES = (
     "Synthetic labels are sampled from Bernoulli(sigmoid(logit)) over 5,000 simulated GATE CSE interactions "
@@ -150,7 +157,7 @@ def _resolve_mongo_db_name(mongo_uri: str) -> str:
 
 
 def _is_eligible_cs_item(subject: str, topic: str, subtopic: str, uid: str = "") -> bool:
-    if uid and uid in OUT_OF_SYLLABUS_LA_PYQ_UIDS:
+    if uid and uid in OUT_OF_SYLLABUS_PYQ_UIDS:
         return False
     s_low = (subject or "").lower()
     if "legacy" in s_low or "out of gate" in s_low or "removed from gate" in s_low:

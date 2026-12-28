@@ -67,8 +67,8 @@ describe("Admin Dashboard, RBAC, Question Versioning, Bulk Import, Student Mgmt 
 
     const ov = await request(app).get("/api/admin/overview").set("Authorization", `Bearer ${adminToken}`);
     expect(ov.status).toBe(200);
-    expect(ov.body.questions.eligibleActive).toBe(1924);
-    expect(ov.body.questions.ineligiblePreserved).toBe(68);
+    expect(ov.body.questions.eligibleActive).toBe(1920);
+    expect(ov.body.questions.ineligiblePreserved).toBe(72);
     expect(ov.body.students.totalRegistered).toBeGreaterThanOrEqual(2);
     expect(JSON.stringify(ov.body.health)).not.toMatch(/127\.0\.0\.1|mongodb:\/\/|mongodb\+srv|secret|api_key|password/i);
   });

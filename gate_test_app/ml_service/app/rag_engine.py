@@ -37,6 +37,13 @@ OUT_OF_SYLLABUS_LA_SUBTOPICS = {
     "dimension",
 }
 OUT_OF_SYLLABUS_LA_PYQ_UIDS = {"2014_CS3|15", "2007_CS|27"}
+OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS = {
+    "2008_CS|21",
+    "2013_CS|23",
+    "2014_CS3|56",
+    "2015_CS3|36",
+}
+OUT_OF_SYLLABUS_PYQ_UIDS = OUT_OF_SYLLABUS_LA_PYQ_UIDS | OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS
 
 RAG_VECTORS_PATH = ARTIFACTS_DIR / "rag_vectors.npz"
 RAG_META_PATH = ARTIFACTS_DIR / "rag_meta.json"
@@ -373,7 +380,7 @@ def _is_legacy_subject(subject: str) -> bool:
 def _is_cs2027_eligible_record(subject: str, topic: str = "", subtopic: str = "", uid: str = "") -> bool:
     if _is_legacy_subject(subject):
         return False
-    if uid and uid in OUT_OF_SYLLABUS_LA_PYQ_UIDS:
+    if uid and uid in OUT_OF_SYLLABUS_PYQ_UIDS:
         return False
     if (subject or "").strip().lower() == "engineering mathematics" and (topic or "").strip().lower() == "linear algebra":
         if (subtopic or "").strip().lower() in OUT_OF_SYLLABUS_LA_SUBTOPICS:

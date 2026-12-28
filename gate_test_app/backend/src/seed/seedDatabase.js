@@ -14,6 +14,7 @@ import { CURATED_QUESTIONS } from "./curatedCsLinearAlgebra.js";
 import {
   isQuestionEligibleForCs2027,
   OUT_OF_SYLLABUS_LA_PYQ_UIDS,
+  OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS,
 } from "../services/cs2027SyllabusAllowlist.js";
 
 dotenv.config();
@@ -27,6 +28,8 @@ function resolveCs2027Eligibility(q) {
   }
   const note = OUT_OF_SYLLABUS_LA_PYQ_UIDS.has(q.uid)
     ? "Out of GATE 2027 CS syllabus (vector spaces, subspaces, span, basis, dimension). Preserved for historical reference."
+    : OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS.has(q.uid)
+    ? "Out of GATE 2027 CS syllabus (numerical integration: trapezoidal/Simpson rule). Preserved for historical reference."
     : "Out of GATE 2027 CS official syllabus allowlist. Preserved for historical reference.";
   return { streams: [], csSyllabusEligible: false, eligibilityNote: note };
 }

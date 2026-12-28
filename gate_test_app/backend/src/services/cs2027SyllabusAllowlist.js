@@ -26,6 +26,18 @@ export const OUT_OF_SYLLABUS_LA_PYQ_UIDS = new Set([
   "2007_CS|27",  // Subspace X in R^3; spanning set / basis test
 ]);
 
+/**
+ * Historical PYQs whose stem tests Numerical Integration (Trapezoidal rule / Simpson's rule),
+ * which is NOT part of the official GATE 2027 CS Calculus syllabus.
+ * Preserved in DB for historical/reference purposes; excluded from standard GATE 2027 CS tests.
+ */
+export const OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS = new Set([
+  "2008_CS|21",  // Numerical integration using trapezoidal rule
+  "2013_CS|23",  // Integral computed using trapezoidal rule
+  "2014_CS3|56", // Error property of trapezoidal rule approximation
+  "2015_CS3|36", // Distance computed using Simpson's 1/3rd rule
+]);
+
 export const OFFICIAL_CS_2027_SYLLABUS = {
   "General Aptitude": {
     "General Aptitude": [
@@ -175,6 +187,7 @@ export function isOfficialCs2027Entry(subject = "", topic = "", subtopic = "") {
 export function isQuestionEligibleForCs2027(q) {
   if (!q) return false;
   if (q.uid && OUT_OF_SYLLABUS_LA_PYQ_UIDS.has(q.uid)) return false;
+  if (q.uid && OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS.has(q.uid)) return false;
   return isOfficialCs2027Entry(q.subject, q.topic, q.subtopic);
 }
 

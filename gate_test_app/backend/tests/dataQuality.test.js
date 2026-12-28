@@ -14,6 +14,7 @@ import { CURATED_QUESTIONS } from "../src/seed/curatedCsLinearAlgebra.js";
 import {
   isOfficialCs2027Entry,
   OUT_OF_SYLLABUS_LA_PYQ_UIDS,
+  OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS,
 } from "../src/services/cs2027SyllabusAllowlist.js";
 import {
   generateFullMockQuestions,
@@ -145,8 +146,16 @@ describe("Question Bank Data-Quality & Syllabus Integrity", () => {
     const syllabusSum = syllabusRes.body.syllabus.reduce((acc, s) => acc + s.count, 0);
     const eligibleCuratedCount = CURATED_QUESTIONS.filter((q) => q.csSyllabusEligible !== false).length; // 1 (LU Decomposition)
     const ineligibleCuratedCount = CURATED_QUESTIONS.length - eligibleCuratedCount; // 6 (Subspaces/Span/Basis)
-    const expectedActive = 1925 - OUT_OF_SYLLABUS_LA_PYQ_UIDS.size + eligibleCuratedCount; // 1924
-    const expectedIneligible = 60 + OUT_OF_SYLLABUS_LA_PYQ_UIDS.size + ineligibleCuratedCount; // 68
+    const expectedActive =
+      1925 -
+      OUT_OF_SYLLABUS_LA_PYQ_UIDS.size -
+      OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS.size +
+      eligibleCuratedCount; // 1920
+    const expectedIneligible =
+      60 +
+      OUT_OF_SYLLABUS_LA_PYQ_UIDS.size +
+      OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS.size +
+      ineligibleCuratedCount; // 72
 
     expect(overviewRes.body.kpis.totalBankQuestions).toBe(expectedActive);
     expect(overviewRes.body.kpis.legacyCount).toBe(expectedIneligible);
@@ -257,9 +266,15 @@ describe("Question Bank Data-Quality & Syllabus Integrity", () => {
       "CURATED|LA|BASIS|02",
     ];
     const oosDocs = await Question.find({
-      uid: { $in: [...oosCuratedUids, ...OUT_OF_SYLLABUS_LA_PYQ_UIDS] },
+      uid: {
+        $in: [
+          ...oosCuratedUids,
+          ...OUT_OF_SYLLABUS_LA_PYQ_UIDS,
+          ...OUT_OF_SYLLABUS_NUMERICAL_INTEGRATION_UIDS,
+        ],
+      },
     }).lean();
-    expect(oosDocs.length).toBe(8);
+    expect(oosDocs.length).toBe(12);
     for (const d of oosDocs) {
       expect(d.csSyllabusEligible).toBe(false);
       expect(d.streams).toEqual([]);
@@ -338,8 +353,8 @@ describe("Question Bank Data-Quality & Syllabus Integrity", () => {
     // 6. Idempotent seeding: calling ensureSeeded() again preserves exact count and eligibility
     const reseedRes = await ensureSeeded();
     expect(reseedRes.count).toBe(1992);
-    expect(await Question.countDocuments({ csSyllabusEligible: true, streams: "CS" })).toBe(1924);
-    expect(await Question.countDocuments({ csSyllabusEligible: false })).toBe(68);
+    expect(await Question.countDocuments({ csSyllabusEligible: true, streams: "CS" })).toBe(1920);
+    expect(await Question.countDocuments({ csSyllabusEligible: false })).toBe(72);
   });
 
   it("enforces academic review workflow, traceable version trail, creator self-review block, and excludes non-Verified questions from mocks", async () => {
@@ -350,8 +365,8 @@ describe("Question Bank Data-Quality & Syllabus Integrity", () => {
       .get("/api/questions/meta/audit-summary")
       .set("Authorization", `Bearer ${adminToken}`);
     expect(sumRes.status).toBe(200);
-    expect(sumRes.body.eligibleActiveCount).toBe(1924);
-    expect(sumRes.body.ineligiblePreservedCount).toBe(68);
+    expect(sumRes.body.eligibleActiveCount).toBe(1920);
+    expect(sumRes.body.ineligiblePreservedCount).toBe(72);
     expect(sumRes.body.byDifficultySource.Estimated).toBe(1992);
 
     // 2. Creator cannot independently review/approve their own question
