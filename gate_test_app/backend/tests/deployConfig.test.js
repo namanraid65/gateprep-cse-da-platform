@@ -86,6 +86,7 @@ describe("Deployment Environment Validation & Hygiene", () => {
         .set("Host", "gateprep-platform.onrender.com")
         .set("Origin", "https://gateprep-platform.onrender.com");
       expect(sameRes.status).not.toBe(403);
+      expect(sameRes.headers["cross-origin-opener-policy"]).toBe("same-origin-allow-popups");
 
       const evilRes = await request(prodApp)
         .get("/api/health")

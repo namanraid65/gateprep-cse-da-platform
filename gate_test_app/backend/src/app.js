@@ -93,6 +93,8 @@ export function createApp(options = {}) {
         },
       },
       crossOriginResourcePolicy: { policy: "cross-origin" },
+      // Required by Google Identity Services popup flow so Google can postMessage the ID token back
+      crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
     })
   );
 
