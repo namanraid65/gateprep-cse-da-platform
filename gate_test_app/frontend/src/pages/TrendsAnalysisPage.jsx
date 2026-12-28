@@ -147,8 +147,8 @@ export default function TrendsAnalysisPage() {
         )}
 
         {/* KPI Highlights */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 min-w-0">
+          <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
             <div className="text-xs font-semibold text-slate-500 uppercase">Papers Analyzed ({years}Y)</div>
             <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
               {data?.paperCount || 0} Full Papers
@@ -200,7 +200,7 @@ export default function TrendsAnalysisPage() {
             </div>
           </div>
 
-          <div className="lg:col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 overflow-x-auto">
+          <div className="lg:col-span-3 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 overflow-x-auto">
             <h3 className="font-bold text-sm flex items-center gap-2 mb-3">
               <Award className="w-4 h-4 text-amber-500" /> Estimated Marks Breakdown by Subject ({data?.fromYear}–{data?.toYear})
             </h3>
