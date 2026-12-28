@@ -315,15 +315,22 @@ def generate_spaced_repetition_plan(
             return False
         return True
 
-    def _find_slot(preferred_d: int, topic_name: str, dur: int, prefer_fewer_tasks: bool = False) -> int | None:
-        # Search forward from preferred day first, then slightly earlier if schedule near end
-        order = list(range(max(1, preferred_d), days + 1)) + list(range(max(1, preferred_d) - 1, 0, -1))
-        valid = [d for d in order if _can_place(d, topic_name, dur)]
-        if not valid:
+    def _find_slot(
+        self_min_d: int, preferred_d: int, topic_name: str, dur: int, prefer_fewer_tasks: bool = False
+    ) -> int | None:
+        # Try days >= self_min_d first so spaced-repetition order stays strictly chronological
+        forward = [d for d in range(max(1, self_min_d), days + 1) if _can_place(d, topic_name, dur)]
+        if forward:
+            if prefer_fewer_tasks:
+                forward.sort(key=lambda d: (len(day_buckets[d]), day_mins[d], abs(d - preferred_d)))
+            else:
+                forward.sort(key=lambda d: (abs(d - preferred_d), len(day_buckets[d]), day_mins[d]))
+            return forward[0]
+        backward = [d for d in range(max(1, self_min_d) - 1, 0, -1) if _can_place(d, topic_name, dur)]
+        if not backward:
             return None
-        if prefer_fewer_tasks:
-            valid.sort(key=lambda d: (len(day_buckets[d]), day_mins[d], abs(d - preferred_d)))
-        return valid[0]
+        backward.sort(key=lambda d: (-d, len(day_buckets[d]), day_mins[d]))
+        return backward[0]
 
     # Pre-schedule weekly checkpoint mocks on Days 7, 14, 21, 28 within budget
     avg_focus_acc = round(sum(c["accuracy"] for c in focus_topics) / max(1, len(focus_topics)), 1)
@@ -373,7 +380,7 @@ def generate_spaced_repetition_plan(
     concept_days: dict[int, int] = {}
     for idx, t in enumerate(focus_topics):
         pref = non_mock_days[idx % len(non_mock_days)] if non_mock_days else ((idx % days) + 1)
-        slot = _find_slot(pref, t["topic"], concept_mins, prefer_fewer_tasks=True)
+        slot = _find_slot(1, pref, t["topic"], concept_mins, prefer_fewer_tasks=True)
         if slot is None:
             continue
         concept_days[idx] = slot
@@ -407,7 +414,7 @@ def generate_spaced_repetition_plan(
         if c_day is None:
             continue
         pref = min(days, c_day + 2)
-        slot = _find_slot(pref, t["topic"], drill_mins, prefer_fewer_tasks=True)
+        slot = _find_slot(min(days, c_day + 1), pref, t["topic"], drill_mins, prefer_fewer_tasks=True)
         if slot is None:
             continue
         drill_days[idx] = slot
@@ -441,7 +448,7 @@ def generate_spaced_repetition_plan(
             continue
         d_day = drill_days.get(idx, c_day + 2)
         pref = min(days, max(c_day + 5, d_day + 2))
-        slot = _find_slot(pref, t["topic"], rev_mins, prefer_fewer_tasks=True)
+        slot = _find_slot(min(days, d_day + 1), pref, t["topic"], rev_mins, prefer_fewer_tasks=True)
         if slot is None:
             continue
         t_key = f"{t['subject']}::{t['topic']}"
