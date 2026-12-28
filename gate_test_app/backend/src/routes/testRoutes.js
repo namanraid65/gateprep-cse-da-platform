@@ -49,6 +49,7 @@ router.post("/start", requireAuth, async (req, res, next) => {
       const adaptiveRes = await selectAdaptiveQuestions({
         userId: req.user._id,
         subjects: cfg.subjects,
+        subtopics: cfg.subtopics,
         count: cfg.questionCount,
         targetProb: cfg.targetProb,
       });

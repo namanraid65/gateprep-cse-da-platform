@@ -181,11 +181,14 @@ export async function predictQuestionPerformance(features) {
   }
 }
 
-export async function selectAdaptiveQuestions({ userId, subjects = [], count = 15, targetProb = 0.58 }) {
+export async function selectAdaptiveQuestions({ userId, subjects = [], subtopics = [], count = 15, targetProb = 0.58 }) {
   const profile = await buildStudentMlProfile(userId);
   const query = { isValidated: true, subject: { $ne: "Out of GATE 2027 Syllabus (Legacy Topics)" } };
   if (subjects.length > 0) {
     query.subject = { $in: subjects };
+  }
+  if (subtopics.length > 0) {
+    query.subtopic = { $in: subtopics };
   }
 
   const allCandidates = await Question.find(query)
@@ -232,7 +235,7 @@ export async function selectAdaptiveQuestions({ userId, subjects = [], count = 1
 
   // Fallback local weak-topic adaptive ranking
   const scored = candidates.map((q) => {
-    const tInfo = profile.topic_stats[q.topic];
+    const tInfo = profile.topic_stats[q.subtopic] || profile.topic_stats[q.topic];
     const tAcc = tInfo ? tInfo.accuracy / 100 : profile.prev_accuracy;
     const pred = heuristicPredict({
       prev_accuracy: profile.prev_accuracy,

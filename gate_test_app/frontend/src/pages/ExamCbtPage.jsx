@@ -572,8 +572,10 @@ export default function ExamCbtPage() {
             </button>
           ))}
         </div>
-        <div className="text-[11px] font-medium text-slate-500 hidden sm:block">
-          {q?.subject} · {q?.subtopic}
+        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate max-w-[55%]">
+          {q?.subject}
+          {q?.topic && q.topic !== q.subject ? ` · ${q.topic}` : ""}
+          {q?.subtopic ? ` · ${q.subtopic}` : ""}
         </div>
       </div>
 

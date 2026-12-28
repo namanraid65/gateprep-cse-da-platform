@@ -84,13 +84,14 @@ router.post("/predict", requireAuth, async (req, res, next) => {
   }
 });
 
-// 3. Adaptive Preview: returns student's ML readiness across subjects + weak-topic recommendations
+// 3. Adaptive Preview: returns student's ML readiness across subjects/subtopics + weak-topic recommendations
 router.post("/adaptive-preview", requireAuth, async (req, res, next) => {
   try {
-    const { subjects = [], count = 15 } = req.body || {};
+    const { subjects = [], subtopics = [], count = 15 } = req.body || {};
     const { profile, items, fallback } = await selectAdaptiveQuestions({
       userId: req.user._id,
       subjects,
+      subtopics,
       count: Math.min(30, Math.max(5, Number(count) || 15)),
     });
 

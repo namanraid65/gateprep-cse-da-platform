@@ -39,15 +39,17 @@ const SUBJECT_LIST = [
 export default function AdaptiveTestPage() {
   const navigate = useNavigate();
   const [modelInfo, setModelInfo] = useState(null);
+  const [syllabus, setSyllabus] = useState([]);
   const [previewData, setPreviewData] = useState(null);
   const [selectedSubjects, setSelectedSubjects] = useState([]);
+  const [selectedSubtopics, setSelectedSubtopics] = useState([]);
   const [questionCount, setQuestionCount] = useState(15);
   const [durationMinutes, setDurationMinutes] = useState(30);
   const [targetProb, setTargetProb] = useState(0.58);
 
   const [predInput, setPredInput] = useState({
     subject: "Algorithms",
-    topic: "Dynamic Programming",
+    topic: "Graph traversals, minimum spanning trees, shortest paths",
     difficulty: "Medium",
     qtype: "MCQ",
     marks: 2,
@@ -60,16 +62,19 @@ export default function AdaptiveTestPage() {
 
   useEffect(() => {
     apiRequest("/ai/model-metrics").then(setModelInfo).catch(() => {});
-    loadPreview([]);
+    apiRequest("/questions/meta/syllabus?stream=CS")
+      .then((res) => setSyllabus(res.syllabus || []))
+      .catch(() => {});
+    loadPreview([], []);
   }, []);
 
-  const loadPreview = async (subjectsArg = selectedSubjects) => {
+  const loadPreview = async (subjectsArg = selectedSubjects, subtopicsArg = selectedSubtopics) => {
     setLoadingPreview(true);
     setError("");
     try {
       const res = await apiRequest("/ai/adaptive-preview", {
         method: "POST",
-        body: { subjects: subjectsArg, count: Math.min(20, questionCount) },
+        body: { subjects: subjectsArg, subtopics: subtopicsArg, count: Math.min(20, questionCount) },
       });
       setPreviewData(res);
     } catch (err) {
@@ -79,10 +84,34 @@ export default function AdaptiveTestPage() {
     }
   };
 
-  const toggleSubject = (subj) => {
-    setSelectedSubjects((prev) =>
-      prev.includes(subj) ? prev.filter((s) => s !== subj) : [...prev, subj]
+  const availableAdaptiveSubtopics = syllabus
+    .filter((s) => !selectedSubjects.length || selectedSubjects.includes(s.subject))
+    .flatMap((s) =>
+      s.topics.flatMap((t) =>
+        t.subtopics.map((sb) => ({ ...sb, subject: s.subject, topic: t.topic }))
+      )
     );
+
+  const predSubtopics =
+    syllabus
+      .find((s) => s.subject === predInput.subject)
+      ?.topics.flatMap((t) => t.subtopics.map((sb) => sb.subtopic)) || [];
+
+  const toggleSubject = (subj) => {
+    const next = selectedSubjects.includes(subj)
+      ? selectedSubjects.filter((s) => s !== subj)
+      : [...selectedSubjects, subj];
+    setSelectedSubjects(next);
+    const validSubs = new Set(
+      syllabus
+        .filter((s) => !next.length || next.includes(s.subject))
+        .flatMap((s) => s.topics.flatMap((t) => t.subtopics.map((sb) => sb.subtopic)))
+    );
+    setSelectedSubtopics((prev) => prev.filter((sb) => validSubs.has(sb)));
+  };
+
+  const toggleSubtopic = (sub) => {
+    setSelectedSubtopics((prev) => (prev.includes(sub) ? prev.filter((s) => s !== sub) : [...prev, sub]));
   };
 
   const handlePredict = async (e) => {
@@ -109,6 +138,7 @@ export default function AdaptiveTestPage() {
           mode: "ADAPTIVE",
           stream: "CS",
           subjects: selectedSubjects,
+          subtopics: selectedSubtopics,
           questionCount: Number(questionCount),
           durationMinutes: Number(durationMinutes),
           targetProb: Number(targetProb),
@@ -184,7 +214,7 @@ export default function AdaptiveTestPage() {
               </h3>
               <button
                 type="button"
-                onClick={() => loadPreview(selectedSubjects)}
+                onClick={() => loadPreview(selectedSubjects, selectedSubtopics)}
                 disabled={loadingPreview}
                 className="px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 text-xs font-semibold hover:bg-blue-100"
               >
@@ -216,6 +246,44 @@ export default function AdaptiveTestPage() {
                 })}
               </div>
             </div>
+
+            {selectedSubjects.length > 0 && availableAdaptiveSubtopics.length > 0 && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Focus Subtopics (Optional · {availableAdaptiveSubtopics.length})
+                  </span>
+                  {selectedSubtopics.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSubtopics([])}
+                      className="text-[11px] text-blue-700 hover:underline"
+                    >
+                      Clear ({selectedSubtopics.length})
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-1">
+                  {availableAdaptiveSubtopics.map((sb) => {
+                    const active = selectedSubtopics.includes(sb.subtopic);
+                    return (
+                      <button
+                        key={`${sb.subject}-${sb.subtopic}`}
+                        type="button"
+                        onClick={() => toggleSubtopic(sb.subtopic)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition text-left ${
+                          active
+                            ? "bg-teal-700 text-white border-teal-700"
+                            : "bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                        }`}
+                      >
+                        {sb.subtopic} ({sb.count})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
@@ -267,17 +335,35 @@ export default function AdaptiveTestPage() {
             <div className="space-y-2.5 text-xs">
               <select
                 value={predInput.subject}
-                onChange={(e) => setPredInput({ ...predInput, subject: e.target.value })}
+                onChange={(e) => {
+                  const nextSubj = e.target.value;
+                  const firstSub =
+                    syllabus.find((s) => s.subject === nextSubj)?.topics?.[0]?.subtopics?.[0]?.subtopic || "";
+                  setPredInput({ ...predInput, subject: nextSubj, topic: firstSub });
+                }}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
               >
                 {SUBJECT_LIST.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
-              <input
-                value={predInput.topic}
-                onChange={(e) => setPredInput({ ...predInput, topic: e.target.value })}
-                placeholder="Topic (e.g. Dynamic Programming)"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-              />
+              {predSubtopics.length > 0 ? (
+                <select
+                  value={predInput.topic}
+                  onChange={(e) => setPredInput({ ...predInput, topic: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                >
+                  <option value="">All Subtopics ({predInput.subject})</option>
+                  {predSubtopics.map((st) => (
+                    <option key={st} value={st}>{st}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  value={predInput.topic}
+                  onChange={(e) => setPredInput({ ...predInput, topic: e.target.value })}
+                  placeholder="Topic / Subtopic"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                />
+              )}
               <div className="grid grid-cols-3 gap-2">
                 <select
                   value={predInput.difficulty}
@@ -374,8 +460,11 @@ export default function AdaptiveTestPage() {
                     <tr key={it.uid} className="border-b border-slate-100 dark:border-slate-800/70">
                       <td className="py-2.5 pr-3 font-mono text-[11px] text-blue-700 dark:text-blue-400">{it.uid}</td>
                       <td className="py-2.5 px-3">
-                        <div className="font-semibold">{it.topic}</div>
-                        <div className="text-[11px] text-slate-500">{it.subject}</div>
+                        <div className="font-semibold">{it.subtopic || it.topic}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {it.subject}
+                          {it.topic && it.topic !== it.subject && it.topic !== it.subtopic ? ` · ${it.topic}` : ""}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3">
                         {it.qtype} ({it.marks}M) · {it.difficulty}

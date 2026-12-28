@@ -77,12 +77,14 @@ export async function finalizeAttempt(attempt, submissionStatus = "SUBMITTED", n
     if (res.isCorrect) ss.correct++;
     else if (res.isAttempted) ss.incorrect++;
 
-    // Topic stats
-    const tKey = `${item.subject}::${item.topic}`;
+    // Topic / Subtopic granular stats (use subtopic whenever distinct from subject)
+    const hasDistinctSubtopic = item.subtopic && item.subtopic !== item.subject;
+    const topicLabel = hasDistinctSubtopic ? item.subtopic : item.topic;
+    const tKey = `${item.subject}::${topicLabel}`;
     if (!topicMap.has(tKey)) {
       topicMap.set(tKey, {
         subject: item.subject,
-        topic: item.topic,
+        topic: topicLabel,
         total: 0,
         attempted: 0,
         correct: 0,

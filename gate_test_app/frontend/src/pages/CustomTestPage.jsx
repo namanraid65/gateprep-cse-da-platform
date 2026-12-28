@@ -14,6 +14,7 @@ export default function CustomTestPage() {
   const [subjects, setSubjects] = useState([]);
   const [topics, setTopics] = useState([]);
   const [subtopics, setSubtopics] = useState([]);
+  const [showAllSubtopics, setShowAllSubtopics] = useState(false);
   const [difficulties, setDifficulties] = useState(["Easy", "Medium", "Hard"]);
   const [qtypes, setQtypes] = useState(["MCQ", "MSQ", "NAT"]);
   const [sourceTypes, setSourceTypes] = useState(["PYQ", "MANUAL_VERIFIED", "AI_GENERATED"]);
@@ -50,13 +51,32 @@ export default function CustomTestPage() {
     setFn(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
   };
 
+  const toggleSubject = (subj) => {
+    const nextSubjects = subjects.includes(subj) ? subjects.filter((x) => x !== subj) : [...subjects, subj];
+    setSubjects(nextSubjects);
+    const nextTopics = syllabus
+      .filter((s) => !nextSubjects.length || nextSubjects.includes(s.subject))
+      .flatMap((s) => s.topics);
+    const validTopicNames = new Set(nextTopics.map((t) => t.topic));
+    const prunedTopics = topics.filter((t) => validTopicNames.has(t));
+    const validSubtopicNames = new Set(
+      nextTopics
+        .filter((t) => !prunedTopics.length || prunedTopics.includes(t.topic))
+        .flatMap((t) => t.subtopics.map((sb) => sb.subtopic))
+    );
+    setTopics(prunedTopics);
+    setSubtopics((prev) => prev.filter((sb) => validSubtopicNames.has(sb)));
+  };
+
   const availableTopics = syllabus
     .filter((s) => !subjects.length || subjects.includes(s.subject))
     .flatMap((s) => s.topics.map((t) => ({ ...t, subject: s.subject })));
 
+  const distinctTopics = availableTopics.filter((t) => t.topic !== t.subject);
+
   const availableSubtopics = availableTopics
     .filter((t) => !topics.length || topics.includes(t.topic))
-    .flatMap((t) => t.subtopics.map((sb) => ({ ...sb, topic: t.topic })));
+    .flatMap((t) => t.subtopics.map((sb) => ({ ...sb, subject: t.subject, topic: t.topic })));
 
   const handleLaunch = async (e) => {
     e.preventDefault();
@@ -165,31 +185,41 @@ export default function CustomTestPage() {
               )}
             </div>
             <div className="flex flex-wrap gap-2">
-              {syllabus.map((s) => (
-                <button
-                  key={s.subject}
-                  type="button"
-                  onClick={() => toggleVal(subjects, setSubjects, s.subject)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                    subjects.includes(s.subject)
-                      ? "bg-blue-900 text-white border-blue-900"
-                      : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700"
-                  }`}
-                >
-                  {s.subject} ({s.count})
-                </button>
-              ))}
+              {syllabus.map((s) => {
+                const subCount = s.topics.reduce((acc, t) => acc + (t.subtopics?.length || 0), 0);
+                return (
+                  <button
+                    key={s.subject}
+                    type="button"
+                    onClick={() => toggleSubject(s.subject)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                      subjects.includes(s.subject)
+                        ? "bg-blue-900 text-white border-blue-900"
+                        : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700"
+                    }`}
+                  >
+                    {s.subject} ({s.count} Qs · {subCount} subtopics)
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Topics */}
-          {availableTopics.length > 0 && (
+          {/* Distinct Topics (e.g., Engineering Math units) */}
+          {distinctTopics.length > 0 && (
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-                2. Topics (optional refinement)
-              </label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  2. Topic Groups (optional refinement)
+                </label>
+                {topics.length > 0 && (
+                  <button type="button" onClick={() => setTopics([])} className="text-xs text-blue-700 hover:underline">
+                    Clear Topics
+                  </button>
+                )}
+              </div>
               <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto p-1">
-                {availableTopics.map((t) => (
+                {distinctTopics.map((t) => (
                   <button
                     key={`${t.subject}-${t.topic}`}
                     type="button"
@@ -207,28 +237,59 @@ export default function CustomTestPage() {
             </div>
           )}
 
-          {/* Subtopics */}
-          {topics.length > 0 && availableSubtopics.length > 0 && (
+          {/* Subtopics (always accessible once a subject/topic is picked or expanded) */}
+          {availableSubtopics.length > 0 && (
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-                3. Subtopics
-              </label>
-              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-1">
-                {availableSubtopics.map((sb) => (
-                  <button
-                    key={`${sb.topic}-${sb.subtopic}`}
-                    type="button"
-                    onClick={() => toggleVal(subtopics, setSubtopics, sb.subtopic)}
-                    className={`px-2.5 py-1 rounded text-xs font-medium border transition ${
-                      subtopics.includes(sb.subtopic)
-                        ? "bg-teal-700 text-white border-teal-700"
-                        : "bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800"
-                    }`}
-                  >
-                    {sb.subtopic} ({sb.count})
-                  </button>
-                ))}
+              <div className="flex items-center justify-between mb-2 gap-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  {distinctTopics.length > 0 ? "3" : "2"}. Subtopics ({availableSubtopics.length} available)
+                </label>
+                <div className="flex items-center gap-3">
+                  {subtopics.length > 0 && (
+                    <button type="button" onClick={() => setSubtopics([])} className="text-xs text-blue-700 hover:underline">
+                      Clear Subtopics ({subtopics.length})
+                    </button>
+                  )}
+                  {subjects.length === 0 && topics.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllSubtopics((v) => !v)}
+                      className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+                    >
+                      {showAllSubtopics ? "Hide Subtopics" : `Show All ${availableSubtopics.length} Subtopics`}
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {subjects.length > 0 || topics.length > 0 || showAllSubtopics ? (
+                <div className="flex flex-wrap gap-1.5 max-h-52 overflow-y-auto p-1">
+                  {availableSubtopics.map((sb) => (
+                    <button
+                      key={`${sb.subject}-${sb.topic}-${sb.subtopic}`}
+                      type="button"
+                      onClick={() => toggleVal(subtopics, setSubtopics, sb.subtopic)}
+                      className={`px-2.5 py-1 rounded text-xs font-medium border transition text-left ${
+                        subtopics.includes(sb.subtopic)
+                          ? "bg-teal-700 text-white border-teal-700"
+                          : "bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:border-teal-500"
+                      }`}
+                    >
+                      {sb.subtopic} ({sb.count})
+                      {(subjects.length !== 1 || sb.topic !== sb.subject) && (
+                        <span className="opacity-70 ml-1 text-[10px]">
+                          [{subjects.length === 1 ? sb.topic : sb.subject}]
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Select one or more subjects above to view and pick specific subtopics, or click{" "}
+                  <strong>Show All {availableSubtopics.length} Subtopics</strong>.
+                </p>
+              )}
             </div>
           )}
 

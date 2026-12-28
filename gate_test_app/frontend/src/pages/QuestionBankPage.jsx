@@ -10,6 +10,8 @@ export default function QuestionBankPage() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [subjectFilter, setSubjectFilter] = useState("");
+  const [subtopicFilter, setSubtopicFilter] = useState("");
+  const [syllabus, setSyllabus] = useState([]);
   const [qtypeFilter, setQtypeFilter] = useState("");
   const [difficultyFilter, setDifficultyFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
@@ -40,6 +42,7 @@ export default function QuestionBankPage() {
     const params = new URLSearchParams({ page: String(page), limit: "15" });
     if (search.trim()) params.set("search", search.trim());
     if (subjectFilter) params.set("subject", subjectFilter);
+    if (subtopicFilter) params.set("subtopic", subtopicFilter);
     if (qtypeFilter) params.set("qtype", qtypeFilter);
     if (difficultyFilter) params.set("difficulty", difficultyFilter);
     if (sourceFilter) params.set("sourceType", sourceFilter);
@@ -47,7 +50,13 @@ export default function QuestionBankPage() {
     const res = await apiRequest(`/questions?${params.toString()}`);
     setItems(res.items || []);
     setTotal(res.total || 0);
-  }, [page, search, subjectFilter, qtypeFilter, difficultyFilter, sourceFilter, validatedFilter]);
+  }, [page, search, subjectFilter, subtopicFilter, qtypeFilter, difficultyFilter, sourceFilter, validatedFilter]);
+
+  useEffect(() => {
+    apiRequest("/questions/meta/syllabus?stream=CS")
+      .then((res) => setSyllabus(res.syllabus || []))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     loadQuestions().catch(console.error);
@@ -112,7 +121,7 @@ export default function QuestionBankPage() {
             </div>
             <select
               value={subjectFilter}
-              onChange={(e) => { setSubjectFilter(e.target.value); setPage(1); }}
+              onChange={(e) => { setSubjectFilter(e.target.value); setSubtopicFilter(""); setPage(1); }}
               className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
             >
               <option value="">All Subjects</option>
@@ -131,6 +140,25 @@ export default function QuestionBankPage() {
               ].map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
+            </select>
+            <select
+              value={subtopicFilter}
+              onChange={(e) => { setSubtopicFilter(e.target.value); setPage(1); }}
+              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold max-w-[260px]"
+            >
+              <option value="">All Subtopics</option>
+              {syllabus
+                .filter((s) => !subjectFilter || s.subject === subjectFilter)
+                .flatMap((s) =>
+                  s.topics.flatMap((t) =>
+                    t.subtopics.map((sb) => ({ ...sb, subject: s.subject }))
+                  )
+                )
+                .map((sb) => (
+                  <option key={`${sb.subject}-${sb.subtopic}`} value={sb.subtopic}>
+                    {subjectFilter ? `${sb.subtopic} (${sb.count})` : `${sb.subject}: ${sb.subtopic} (${sb.count})`}
+                  </option>
+                ))}
             </select>
             <select
               value={qtypeFilter}
@@ -307,7 +335,11 @@ export default function QuestionBankPage() {
                     {q.sourceType === "PYQ" ? `GATE ${q.year} PYQ` : q.sourceType}
                   </span>
                   <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-semibold">{q.qtype} · {q.marks}M · {q.difficulty}</span>
-                  <span className="text-slate-500">{q.subject} / {q.subtopic}</span>
+                  <span className="text-slate-500">
+                    {q.subject}
+                    {q.topic && q.topic !== q.subject ? ` / ${q.topic}` : ""}
+                    {q.subtopic ? ` / ${q.subtopic}` : ""}
+                  </span>
                 </div>
 
                 <div className="flex items-center gap-2">

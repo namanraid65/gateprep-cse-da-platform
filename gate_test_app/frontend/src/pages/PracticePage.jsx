@@ -24,10 +24,13 @@ export default function PracticePage() {
     setLoading(true);
     apiRequest(`/questions/meta/syllabus?stream=${stream}`)
       .then((res) => {
-        setSyllabus(res.syllabus || []);
-        if (res.syllabus?.[0]) {
-          setExpanded({ [res.syllabus[0].subject]: true });
+        const list = res.syllabus || [];
+        setSyllabus(list);
+        const allOpen = {};
+        for (const s of list) {
+          allOpen[s.subject] = true;
         }
+        setExpanded(allOpen);
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
@@ -116,6 +119,20 @@ export default function PracticePage() {
                 <option value="NAT">NAT</option>
               </select>
             </label>
+            {syllabus.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const anyClosed = syllabus.some((s) => !expanded[s.subject]);
+                  const next = {};
+                  for (const s of syllabus) next[s.subject] = anyClosed;
+                  setExpanded(next);
+                }}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-semibold"
+              >
+                {syllabus.some((s) => !expanded[s.subject]) ? "Expand All Subtopics" : "Collapse All"}
+              </button>
+            )}
           </div>
         </div>
 
@@ -131,6 +148,7 @@ export default function PracticePage() {
           <div className="space-y-4">
             {syllabus.map((subjObj) => {
               const isOpen = !!expanded[subjObj.subject];
+              const subtopicCount = subjObj.topics.reduce((acc, t) => acc + (t.subtopics?.length || 0), 0);
               return (
                 <div
                   key={subjObj.subject}
@@ -146,7 +164,8 @@ export default function PracticePage() {
                       <div>
                         <div className="font-bold text-slate-900 dark:text-white text-sm sm:text-base">{subjObj.subject}</div>
                         <div className="text-xs text-slate-500">
-                          {subjObj.topics.length} topic(s) · {subjObj.count} verified questions
+                          {subjObj.topics.length > 1 ? `${subjObj.topics.length} topics · ` : ""}
+                          {subtopicCount} subtopic{subtopicCount === 1 ? "" : "s"} · {subjObj.count} verified questions
                         </div>
                       </div>
                     </button>
@@ -169,35 +188,41 @@ export default function PracticePage() {
 
                   {isOpen && (
                     <div className="p-5 space-y-5 border-t border-slate-200 dark:border-slate-800">
-                      {subjObj.topics.map((topObj) => (
-                        <div key={topObj.topic} className="space-y-2.5">
-                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800">
-                            <div className="flex items-center gap-2 font-semibold text-sm text-slate-800 dark:text-slate-200">
-                              <Layers className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-                              <span>{topObj.topic}</span>
-                              <span className="text-xs font-normal text-slate-500">({topObj.count} Qs)</span>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={startingId === `${subjObj.subject}::${topObj.topic}`}
-                              onClick={() =>
-                                startPractice(
-                                  {
-                                    mode: "TOPIC",
-                                    subjects: [subjObj.subject],
-                                    topics: [topObj.topic],
-                                    title: `Topic Test: ${topObj.topic}`,
-                                  },
-                                  `${subjObj.subject}::${topObj.topic}`
-                                )
-                              }
-                              className="px-2.5 py-1 rounded bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 text-blue-800 dark:text-blue-300 text-xs font-semibold"
-                            >
-                              Practice Full Topic
-                            </button>
-                          </div>
+                      {subjObj.topics.map((topObj) => {
+                        const showTopicHeader = subjObj.topics.length > 1 || topObj.topic !== subjObj.subject;
+                        return (
+                          <div key={topObj.topic} className="space-y-2.5">
+                            {showTopicHeader && (
+                              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800">
+                                <div className="flex items-center gap-2 font-semibold text-sm text-slate-800 dark:text-slate-200">
+                                  <Layers className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                                  <span>{topObj.topic}</span>
+                                  <span className="text-xs font-normal text-slate-500">
+                                    ({topObj.subtopics.length} subtopics · {topObj.count} Qs)
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={startingId === `${subjObj.subject}::${topObj.topic}`}
+                                  onClick={() =>
+                                    startPractice(
+                                      {
+                                        mode: "TOPIC",
+                                        subjects: [subjObj.subject],
+                                        topics: [topObj.topic],
+                                        title: `Topic Test: ${topObj.topic}`,
+                                      },
+                                      `${subjObj.subject}::${topObj.topic}`
+                                    )
+                                  }
+                                  className="px-2.5 py-1 rounded bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 text-blue-800 dark:text-blue-300 text-xs font-semibold"
+                                >
+                                  Practice Full Topic
+                                </button>
+                              </div>
+                            )}
 
-                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                             {topObj.subtopics.map((subObj) => {
                               const k = `${subjObj.subject}::${topObj.topic}::${subObj.subtopic}`;
                               return (
@@ -240,9 +265,10 @@ export default function PracticePage() {
                                 </div>
                               );
                             })}
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

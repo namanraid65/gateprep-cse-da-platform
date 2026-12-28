@@ -374,7 +374,11 @@ export async function selectQuestionsForTest(params) {
     query.streams = stream;
   }
   if (subjects.length) query.subject = { $in: subjects };
-  if (topics.length) query.topic = { $in: topics };
+  if (topics.length && !subtopics.length) {
+    query.$or = [{ topic: { $in: topics } }, { subtopic: { $in: topics } }];
+  } else if (topics.length) {
+    query.topic = { $in: topics };
+  }
   if (subtopics.length) query.subtopic = { $in: subtopics };
   if (difficulties.length) query.difficulty = { $in: difficulties };
   if (qtypes.length) query.qtype = { $in: qtypes };
