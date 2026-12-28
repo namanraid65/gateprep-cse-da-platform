@@ -146,7 +146,7 @@ STUDY_NOTES = [
             "OS Quick Reference: Coffman deadlock conditions: Mutual Exclusion, Hold & Wait, No Preemption, Circular Wait. "
             "Minimum resources to guarantee no deadlock for k processes needing m max each is k*(m-1) + 1. "
             "Counting semaphore initialized to S permits S concurrent entries; P (wait) decrements, V (signal) increments. "
-            "Multi-level page table reduces contiguous memory; TLB Effective Access Time = h*(TLB+mem) + (1-h)*(TLB+2*mem). Belady's anomaly occurs in FIFO, not LRU/Optimal."
+            "Multi-level page table (k levels) reduces contiguous memory; TLB Effective Access Time = h*(TLB + mem) + (1 - h)*(TLB + (k + 1)*mem), i.e., +2*mem on 1-level miss or +3*mem on 2-level miss. Belady's anomaly occurs in FIFO, not LRU/Optimal."
         ),
     },
     {
@@ -526,6 +526,24 @@ class GateRagEngine:
         search_query = " ".join(x for x in [subject or "", topic or "", question] if x).strip()
         retrieved_notes = self.search(search_query, top_k=2, subject=subject, only_questions=False)
         retrieved_pyqs = self.search(search_query, top_k=top_k, subject=subject, only_questions=True)
+
+        # Out-of-scope / non-GATE relevance guard: avoid forcing unrelated PYQs when cosine similarity is very low
+        max_sim = max([r.get("similarity", 0.0) for r in (retrieved_notes + retrieved_pyqs)], default=0.0)
+        min_threshold = 0.34 if self.backend.startswith("sentence-transformers:") else 0.08
+        if not subject and max_sim < min_threshold:
+            return {
+                "answer": (
+                    "### Out of GATE CSE Scope\n\n"
+                    "Your query does not closely match any **GATE Computer Science & Engineering (CSE)** syllabus concept or PYQ "
+                    f"(highest semantic match: `{round(max_sim * 100)}%`).\n\n"
+                    "Please ask a GATE CSE topic question across **Algorithms, Data Structures, Operating Systems, DBMS, "
+                    "Computer Networks, Digital Logic, COA, TOC, Compiler Design, Engineering Mathematics, or General Aptitude**."
+                ),
+                "provider": "relevance_guard",
+                "model": "domain-scope-check",
+                "embedding_backend": self.backend,
+                "retrieved_context": [],
+            }
 
         # Merge unique items preserving best similarity
         seen = set()

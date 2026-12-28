@@ -46,17 +46,22 @@ def generate_spaced_repetition_plan(
         for t in (topic_performance or [])
         if t.get("topic")
     ]
-    cleaned.sort(key=lambda x: (x["accuracy"], -x["incorrect"]))
+    # Only treat topics below 75% accuracy (or >= 2 errors) as weak targets for remedial scheduling
+    weak_candidates = [
+        c for c in cleaned if c["accuracy"] < 75.0 or c["incorrect"] >= 2
+    ]
+    weak_candidates.sort(key=lambda x: (x["accuracy"], -x["incorrect"]))
 
-    if len(cleaned) < 4:
-        existing_topics = {c["topic"] for c in cleaned}
+    if len(weak_candidates) < 4:
+        existing_topics = {c["topic"] for c in weak_candidates}
+        strong_topics = {c["topic"] for c in cleaned if c["accuracy"] >= 75.0 and c["incorrect"] < 2}
         for d in DEFAULT_PRIORITY_TOPICS:
-            if d["topic"] not in existing_topics:
-                cleaned.append({**d, "incorrect": 0})
-            if len(cleaned) >= 6:
+            if d["topic"] not in existing_topics and d["topic"] not in strong_topics:
+                weak_candidates.append({**d, "incorrect": 0})
+            if len(weak_candidates) >= 6:
                 break
 
-    focus_topics = cleaned[: min(6, len(cleaned))]
+    focus_topics = weak_candidates[: min(6, len(weak_candidates))]
     start_date = datetime.now(timezone.utc).date()
 
     # Place spaced-repetition blocks across days 1..days
