@@ -1431,10 +1431,15 @@ export default function ExamCbtPage() {
 
       {/* Proctoring Violation Warning Overlay */}
       {!isPractice && proctorWarning && (
-        <div className="fixed inset-0 z-50 bg-rose-950/85 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Focus-Loss Event Detected"
+          className="fixed inset-0 z-50 bg-rose-950/85 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-6 border-2 border-rose-500 shadow-2xl space-y-4">
             <div className="flex items-center gap-2.5 text-rose-700 dark:text-rose-400">
-              <ShieldAlert className="w-7 h-7 shrink-0" />
+              <ShieldAlert className="w-7 h-7 shrink-0" aria-hidden="true" />
               <div>
                 <h3 className="text-base font-bold">Focus-Loss Event Detected</h3>
                 <p className="text-xs font-semibold">
@@ -1443,22 +1448,33 @@ export default function ExamCbtPage() {
               </div>
             </div>
             <p className="text-xs text-slate-700 dark:text-slate-300">
-              <strong>Reason:</strong> {proctorWarning.detail}. Shifting tabs, opening external windows, or leaving fullscreen is not permitted during GATE CBT.
-              {" "}
+              <strong>Reason:</strong> {String(proctorWarning.detail || "").trim()}. Shifting tabs, opening external windows, or leaving fullscreen is not permitted during GATE CBT.{" "}
               <span className="font-bold text-rose-600">
-                {proctorWarning.remainingWarnings} warning{proctorWarning.remainingWarnings === 1 ? "" : "s"} remaining before automatic submission!
+                {`${proctorWarning.remainingWarnings} ${proctorWarning.remainingWarnings === 1 ? "warning" : "warnings"} remaining before automatic submission!`}
               </span>
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setProctorWarning(null);
-                enterFullscreen();
-              }}
-              className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition"
-            >
-              Return to Fullscreen Examination
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setProctorWarning(null);
+                  enterFullscreen(true);
+                }}
+                className="sm:flex-1 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold transition"
+              >
+                Continue in Window Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProctorWarning(null);
+                  enterFullscreen(false);
+                }}
+                className="sm:flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition"
+              >
+                Return to Fullscreen
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -834,7 +834,7 @@ export default function DashboardPage() {
                 </div>
               ) : (
                 <p className="text-xs text-slate-500">
-                  No weak topics identified yet. Complete a topic test or mock exam to pinpoint weak areas.
+                  Need more attempts per topic to statistically rank priority weak areas. Individual wrong answers still show under Today&apos;s Focus and Mistake Notebook.
                 </p>
               )}
             </div>

@@ -538,9 +538,9 @@ export default function StudyPlannerPage() {
                   return (
                     <div
                       key={s}
-                      className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 flex items-center justify-between gap-2 text-[11px]"
+                      className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 flex flex-col gap-1.5 text-[11px]"
                     >
-                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate" title={s}>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 leading-snug">
                         {s}
                       </span>
                       <div className="flex items-center gap-1 shrink-0">

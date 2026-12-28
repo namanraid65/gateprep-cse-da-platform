@@ -130,15 +130,21 @@ export default function AnalyticsPage() {
               <CheckCircle2 className="w-4 h-4" /> Topic Strengths
             </h3>
             <div className="space-y-2">
-              {(data?.strongTopics || []).map((t) => (
-                <div key={`${t.subject}-${t.topic}`} className="flex items-center justify-between text-xs p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30">
-                  <div>
-                    <div className="font-semibold">{t.topic}</div>
-                    <div className="text-[11px] text-slate-500">{t.subject} · Avg {t.avgTimePerQ}s/Q</div>
+              {(data?.strongTopics || []).length === 0 ? (
+                <p className="text-xs text-slate-500 py-2">
+                  Not enough data yet — attempt at least 3 questions in a topic with strong accuracy to unlock Topic Strengths.
+                </p>
+              ) : (
+                (data?.strongTopics || []).map((t) => (
+                  <div key={`${t.subject}-${t.topic}`} className="flex items-center justify-between text-xs p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30">
+                    <div>
+                      <div className="font-semibold">{t.topic}</div>
+                      <div className="text-[11px] text-slate-500">{t.subject} · Avg {t.avgTimePerQ}s/Q</div>
+                    </div>
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400">{t.accuracy}% ({t.correct}/{t.correct + t.incorrect})</span>
                   </div>
-                  <span className="font-bold text-emerald-700 dark:text-emerald-400">{t.accuracy}% ({t.correct}/{t.correct + t.incorrect})</span>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
 
@@ -147,15 +153,21 @@ export default function AnalyticsPage() {
               <AlertCircle className="w-4 h-4" /> Frequently Incorrect / Weak Topics
             </h3>
             <div className="space-y-2">
-              {(data?.weakTopics || []).map((t) => (
-                <div key={`${t.subject}-${t.topic}`} className="flex items-center justify-between text-xs p-2.5 rounded-lg bg-rose-50/70 dark:bg-rose-950/30">
-                  <div>
-                    <div className="font-semibold">{t.topic}</div>
-                    <div className="text-[11px] text-slate-500">{t.subject} · {t.incorrect} wrong · Avg {t.avgTimePerQ}s/Q</div>
+              {(data?.weakTopics || []).length === 0 ? (
+                <p className="text-xs text-slate-500 py-2">
+                  No statistically weak topics yet — keep practicing (minimum sample per topic required before flagging). Check Mistake Notebook for individual wrong answers.
+                </p>
+              ) : (
+                (data?.weakTopics || []).map((t) => (
+                  <div key={`${t.subject}-${t.topic}`} className="flex items-center justify-between text-xs p-2.5 rounded-lg bg-rose-50/70 dark:bg-rose-950/30">
+                    <div>
+                      <div className="font-semibold">{t.topic}</div>
+                      <div className="text-[11px] text-slate-500">{t.subject} · {t.incorrect} wrong · Avg {t.avgTimePerQ}s/Q</div>
+                    </div>
+                    <span className="font-bold text-rose-700 dark:text-rose-400">{t.accuracy}%</span>
                   </div>
-                  <span className="font-bold text-rose-700 dark:text-rose-400">{t.accuracy}%</span>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
         </div>

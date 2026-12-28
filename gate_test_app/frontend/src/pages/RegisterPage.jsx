@@ -93,7 +93,7 @@ export default function RegisterPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold mb-1">Exam Stream</label>
+            <span className="block text-xs font-semibold mb-1">Exam Stream</span>
             <div className="py-2 px-3 rounded-lg border bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200 text-xs font-bold">
               GATE CSE (Computer Science &amp; Engineering)
             </div>

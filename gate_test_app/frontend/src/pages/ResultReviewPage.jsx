@@ -175,7 +175,7 @@ export default function ResultReviewPage() {
               {(sm.qtypeStats || []).map((qt) => (
                 <div key={qt.qtype} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-blue-900 dark:text-blue-300">{qt.qtype} ({qt.total} Qs)</span>
+                    <span className="font-bold text-blue-900 dark:text-blue-300">{qt.qtype} ({qt.total} Q{qt.total === 1 ? "" : "s"})</span>
                     <span className="font-bold">{qt.marksObtained} / {qt.maxMarks}M</span>
                   </div>
                   <div className="flex flex-wrap justify-between text-[11px] text-slate-500">
@@ -203,7 +203,7 @@ export default function ResultReviewPage() {
                           : "text-amber-700 dark:text-amber-400"
                       }`}
                     >
-                      {df.difficulty} ({df.total} Qs)
+                      {df.difficulty} ({df.total} Q{df.total === 1 ? "" : "s"})
                     </span>
                     <span className="font-bold">{df.marksObtained} / {df.maxMarks}M</span>
                   </div>
