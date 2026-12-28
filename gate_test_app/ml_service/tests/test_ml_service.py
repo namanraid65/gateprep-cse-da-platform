@@ -115,3 +115,28 @@ def test_semantic_search_tutor_and_study_plan():
     assert lp["max_topics_per_day"] <= 2
     assert len(lp["roadmap_phases"]) == 3
     assert len(lp["weak_topics"]) >= 18
+
+    # Personalized student plan test: Student A (prefers Math & DBMS, strong in Compiler Design) vs Student B (prefers OS)
+    plan_a = client.post(
+        "/study-plan",
+        json={
+            "topic_performance": [],
+            "days": 14,
+            "daily_minutes": 90,
+            "priority_subjects": ["Engineering Mathematics", "Databases"],
+            "subject_confidence": {"Compiler Design": "strong", "Databases": "beginner"},
+        },
+    ).json()
+    plan_b = client.post(
+        "/study-plan",
+        json={
+            "topic_performance": [],
+            "days": 14,
+            "daily_minutes": 90,
+            "priority_subjects": ["Operating System"],
+        },
+    ).json()
+    assert plan_a["tasks"][0]["subject"] in ("Engineering Mathematics", "Databases")
+    assert all(w["subject"] != "Compiler Design" for w in plan_a["weak_topics"])
+    assert plan_b["tasks"][0]["subject"] == "Operating System"
+    assert plan_a["tasks"][0]["topic"] != plan_b["tasks"][0]["topic"]

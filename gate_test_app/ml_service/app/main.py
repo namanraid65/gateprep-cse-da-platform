@@ -60,6 +60,9 @@ class StudyPlanInput(BaseModel):
     days: int = Field(14, ge=7, le=365)
     daily_minutes: int = Field(90, ge=20, le=360)
     high_yield_catalog: list[dict[str, Any]] = Field(default_factory=list)
+    priority_subjects: list[str] = Field(default_factory=list)
+    subject_confidence: dict[str, str] = Field(default_factory=dict)
+    strategy: str = Field("auto")
 
 
 @app.get("/health")
@@ -134,4 +137,7 @@ def create_study_plan(payload: StudyPlanInput) -> dict[str, Any]:
         days=payload.days,
         daily_minutes=payload.daily_minutes,
         high_yield_catalog=payload.high_yield_catalog,
+        priority_subjects=payload.priority_subjects,
+        subject_confidence=payload.subject_confidence,
+        strategy=payload.strategy,
     )

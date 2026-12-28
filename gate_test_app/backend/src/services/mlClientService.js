@@ -440,7 +440,14 @@ async function buildFiveYearSubtopicCatalog(stream = "CS") {
     .sort((a, b) => b.avg_marks * b.appearance_pct - a.avg_marks * a.appearance_pct);
 }
 
-export async function generateStudyPlanFromMl({ userId, days = 14, dailyMinutes = 90 }) {
+export async function generateStudyPlanFromMl({
+  userId,
+  days = 14,
+  dailyMinutes = 90,
+  prioritySubjects = [],
+  subjectConfidence = {},
+  strategy = "auto",
+}) {
   const [profile, highYieldCatalog] = await Promise.all([
     buildStudentMlProfile(userId),
     buildFiveYearSubtopicCatalog("CS").catch(() => []),
@@ -454,6 +461,9 @@ export async function generateStudyPlanFromMl({ userId, days = 14, dailyMinutes 
         days,
         daily_minutes: dailyMinutes,
         high_yield_catalog: highYieldCatalog,
+        priority_subjects: prioritySubjects,
+        subject_confidence: subjectConfidence,
+        strategy,
       },
       15000
     );
@@ -501,9 +511,15 @@ export async function generateStudyPlanFromMl({ userId, days = 14, dailyMinutes 
         seen.add(k);
       }
     }
+    const prioSet = new Set(prioritySubjects.map((s) => s.toLowerCase()));
     const targetCount = Math.max(3, Math.min(10, Math.floor((days * dailyMinutes * 0.78) / 110)));
     const weakTopics = weakOnly
-      .sort((a, b) => (b.potential_gain || 0) - (a.potential_gain || 0))
+      .sort((a, b) => {
+        const pa = prioSet.has((a.subject || "").toLowerCase()) ? 1 : 0;
+        const pb = prioSet.has((b.subject || "").toLowerCase()) ? 1 : 0;
+        if (pa !== pb) return pb - pa;
+        return (b.potential_gain || 0) - (a.potential_gain || 0);
+      })
       .slice(0, targetCount);
     const today = new Date();
     const blockMins = Math.min(dailyMinutes, dailyMinutes >= 120 ? 45 : dailyMinutes >= 90 ? 40 : 35);

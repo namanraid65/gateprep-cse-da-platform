@@ -33,6 +33,15 @@ DEFAULT_PRIORITY_TOPICS = [
     {"subject": "Digital Logic", "topic": "Boolean algebra and minimization (algebraic technique, Karnaugh map, tabular method)", "avg_marks": 2.00, "appearance_pct": 75.0, "accuracy": 58.0},
 ]
 
+CONFIDENCE_ACCURACY_MAP = {
+    "beginner": 30.0,
+    "weak": 30.0,
+    "moderate": 55.0,
+    "medium": 55.0,
+    "strong": 82.0,
+    "confident": 82.0,
+}
+
 
 def _normalize_key(text: str) -> str:
     return " ".join((text or "").lower().split())
@@ -42,6 +51,8 @@ def _compute_roi_fields(
     entry: dict[str, Any],
     weight_lookup: dict[str, dict[str, Any]],
     subject_best_lookup: dict[str, dict[str, Any]],
+    priority_set: set[str],
+    confidence_map: dict[str, str],
 ) -> dict[str, Any]:
     subj = entry["subject"]
     t_name = entry["topic"]
@@ -67,8 +78,11 @@ def _compute_roi_fields(
     appearance_pct = float(
         entry.get("appearance_pct") if entry.get("appearance_pct") is not None else (w["appearance_pct"] if w else 60.0)
     )
-    acc = max(0.0, min(100.0, float(entry.get("accuracy", 50.0))))
+
+    conf_level = confidence_map.get(sk, "moderate")
+    acc = max(0.0, min(100.0, float(entry.get("accuracy", CONFIDENCE_ACCURACY_MAP.get(conf_level, 55.0)))))
     incorrect = int(entry.get("incorrect", 0))
+    is_priority = sk in priority_set
 
     appearance_prob = appearance_pct / 100.0
     potential_gain = round(avg_marks * appearance_prob * max(0.25, 1.0 - acc / 100.0), 2)
@@ -81,6 +95,8 @@ def _compute_roi_fields(
         "appearance_pct": round(appearance_pct, 1),
         "potential_gain": potential_gain,
         "roi_score": roi_score,
+        "is_priority": is_priority,
+        "confidence": conf_level,
         "sample_questions": entry.get("sample_questions") or (w.get("sample_questions") if w else []) or [],
     }
 
@@ -91,17 +107,34 @@ def generate_spaced_repetition_plan(
     days: int = 14,
     daily_minutes: int = 90,
     high_yield_catalog: list[dict[str, Any]] | None = None,
+    priority_subjects: list[str] | None = None,
+    subject_confidence: dict[str, str] | None = None,
+    strategy: str = "auto",
 ) -> dict[str, Any]:
     """
-    Human-Paced, Max-Marks Score-Optimizing Spaced-Repetition & Multi-Month GATE Roadmap:
-    - Supports short sprints (7-30 days) through full 11-12 month (330-365 days) preparations.
-    - Never exceeds daily_minutes or max_tasks_per_day (<= 2 topics/day for <=120m, <= 3 for 150m+).
-    - Covers ALL active syllabus subtopics on multi-month horizons in highest-ROI-first order, then
-      transitions into high-yield consolidation and full mock sprint phases.
+    Personalized, Human-Paced, Max-Marks GATE Study Planner:
+    - Adapts directly to each student's favorite/priority subjects (`priority_subjects`),
+      self-reported confidence per subject (`beginner` / `moderate` / `strong`),
+      and attempt accuracy history.
+    - Strategies:
+      * `interest_first` (auto-selected when priority_subjects given): Starts Phase 1 with
+        the student's preferred subjects ordered by 5Y Marks ROI so they build momentum first.
+      * `weakest_first`: Targets Beginner / lowest-accuracy subjects first.
+      * `max_marks`: Targets highest 5Y Expected Recoverable Marks across all subjects.
+    - Subjects marked `strong` skip basic Concept Reviews (only light drills if needed).
+    - Strictly obeys daily_minutes & <= 2-3 topics/day.
     """
     days = max(7, min(365, int(days)))
     daily_minutes = max(30, min(360, int(daily_minutes)))
     catalog = high_yield_catalog if high_yield_catalog else DEFAULT_PRIORITY_TOPICS
+
+    priority_list = [s for s in (priority_subjects or []) if s]
+    priority_set = {_normalize_key(s) for s in priority_list}
+    conf_map = {_normalize_key(k): _normalize_key(v) for k, v in (subject_confidence or {}).items() if v}
+
+    resolved_strategy = (strategy or "auto").lower().strip()
+    if resolved_strategy == "auto":
+        resolved_strategy = "interest_first" if priority_set else "max_marks"
 
     weight_lookup: dict[str, dict[str, Any]] = {}
     subject_best_lookup: dict[str, dict[str, Any]] = {}
@@ -160,7 +193,7 @@ def generate_spaced_repetition_plan(
 
     for c in cleaned:
         if c["accuracy"] < 75.0 or c["incorrect"] >= 2:
-            enriched = _compute_roi_fields(c, weight_lookup, subject_best_lookup)
+            enriched = _compute_roi_fields(c, weight_lookup, subject_best_lookup, priority_set, conf_map)
             ek = _normalize_key(enriched["topic"])
             if ek not in strong_topics:
                 prev = candidate_map.get(ek)
@@ -169,14 +202,27 @@ def generate_spaced_repetition_plan(
 
     for d in catalog:
         t_name = d.get("subtopic") or d.get("topic") or ""
+        subj = d.get("subject", "General")
         nk = _normalize_key(t_name)
+        sk = _normalize_key(subj)
         if not nk or nk in strong_topics or nk in candidate_map:
             continue
+
+        conf_lvl = conf_map.get(sk, "moderate")
+        # If user explicitly marked a non-priority subject as "strong" (already knows it), deprioritize basic study unless prioritized
+        if conf_lvl in ("strong", "confident") and sk not in priority_set:
+            continue
+
+        baseline_acc = CONFIDENCE_ACCURACY_MAP.get(conf_lvl, 54.0)
+        # If user explicitly picked this as priority while confident, still allow quick drill (~72%)
+        if conf_lvl in ("strong", "confident") and sk in priority_set:
+            baseline_acc = 72.0
+
         candidate_map[nk] = _compute_roi_fields(
             {
-                "subject": d.get("subject", "General"),
+                "subject": subj,
                 "topic": t_name,
-                "accuracy": float(d.get("accuracy", 50.0)),
+                "accuracy": baseline_acc,
                 "incorrect": 0,
                 "avg_marks": d.get("avg_marks"),
                 "appearance_pct": d.get("appearance_pct"),
@@ -184,6 +230,8 @@ def generate_spaced_repetition_plan(
             },
             weight_lookup,
             subject_best_lookup,
+            priority_set,
+            conf_map,
         )
 
     if daily_minutes <= 60:
@@ -199,8 +247,6 @@ def generate_spaced_repetition_plan(
     mock_mins = min(daily_minutes, 90 if daily_minutes >= 90 else daily_minutes)
     mock_days = {d for d in range(1, days + 1) if d % 7 == 0}
 
-    # For long horizons (e.g. 6-12 months), devote ~70% of timeline to full syllabus coverage + spaced recalls,
-    # ~20% to high-yield consolidation drills, and final ~10% to full-mock & Tier-1 peak revision.
     is_long_horizon = days >= 60
     phase1_end = max(14, int(days * 0.68)) if is_long_horizon else max(2, days - 1)
     phase2_end = max(phase1_end + 7, int(days * 0.88)) if is_long_horizon else days
@@ -210,11 +256,46 @@ def generate_spaced_repetition_plan(
     )
     cycle_cost = concept_mins + drill_mins + rev_mins
 
-    all_ranked = sorted(
-        candidate_map.values(),
-        key=lambda x: (x["roi_score"], x["avg_marks"], -x["accuracy"]),
-        reverse=True,
-    )
+    def _sort_key(x: dict[str, Any]) -> tuple:
+        if resolved_strategy == "interest_first":
+            return (1 if x["is_priority"] else 0, x["roi_score"], x["avg_marks"], -x["accuracy"])
+        if resolved_strategy == "weakest_first":
+            is_beg = 1 if x["confidence"] in ("beginner", "weak") or x["accuracy"] < 45.0 else 0
+            return (is_beg, -x["accuracy"], x["roi_score"], x["avg_marks"])
+        # max_marks
+        return (x["roi_score"], 1 if x["is_priority"] else 0, x["avg_marks"], -x["accuracy"])
+
+    all_ranked = sorted(candidate_map.values(), key=_sort_key, reverse=True)
+
+    # Guarantee at least some representation from each chosen priority subject when multiple priorities selected
+    if priority_set and len(priority_set) > 1:
+        interleaved: list[dict[str, Any]] = []
+        used_topics: set[str] = set()
+        # First take top 2 subtopics from each favorite subject in round-robin so user sees all favorite subjects in Week 1!
+        by_prio: dict[str, list[dict[str, Any]]] = {ps: [] for ps in priority_set}
+        others: list[dict[str, Any]] = []
+        for item in all_ranked:
+            sk = _normalize_key(item["subject"])
+            if sk in by_prio:
+                by_prio[sk].append(item)
+            else:
+                others.append(item)
+        # Round-robin across priority_list order
+        max_len = max((len(v) for v in by_prio.values()), default=0)
+        for i in range(max_len):
+            for s in priority_list:
+                arr = by_prio.get(_normalize_key(s), [])
+                if i < len(arr):
+                    tk = _normalize_key(arr[i]["topic"])
+                    if tk not in used_topics:
+                        interleaved.append(arr[i])
+                        used_topics.add(tk)
+        for item in others:
+            tk = _normalize_key(item["topic"])
+            if tk not in used_topics:
+                interleaved.append(item)
+                used_topics.add(tk)
+        all_ranked = interleaved
 
     if is_long_horizon:
         max_by_budget = max(8, int((phase1_available * 0.90) // max(60, cycle_cost)))
@@ -310,20 +391,26 @@ def generate_spaced_repetition_plan(
         else:
             pyq_cache[t_key] = []
 
-    # Step 1: Spread Concept Mastery evenly across Phase 1 (max 1 new concept start per day wherever possible)
     p1_non_mock = [d for d in range(1, max(2, phase1_end + 1)) if d not in mock_days]
     concept_days: dict[int, int] = {}
     for idx, t in enumerate(focus_topics):
-        # Pace concepts evenly across Phase 1 instead of bunching at the start
         pref = p1_non_mock[int((idx * len(p1_non_mock)) / max(1, len(focus_topics)))] if p1_non_mock else ((idx % phase1_end) + 1)
-        slot = _find_slot(1, pref, t["topic"], concept_mins, prefer_fewer_tasks=True, max_d=phase1_end + 7)
+        is_strong_pref = t["confidence"] in ("strong", "confident") and t["accuracy"] >= 70.0
+        dur = drill_mins if is_strong_pref else concept_mins
+        slot = _find_slot(1, pref, t["topic"], dur, prefer_fewer_tasks=True, max_d=phase1_end + 7)
         if slot is None:
             continue
         concept_days[idx] = slot
         t_key = f"{t['subject']}::{t['topic']}"
+        act = "TIMED_DRILL" if is_strong_pref else "CONCEPT_REVIEW"
+        stage_txt = (
+            "Fast Mastery Refresher & Mixed 2M PYQs"
+            if is_strong_pref
+            else ("Foundational Basics + Step-by-Step Guided PYQs" if t["confidence"] in ("beginner", "weak") else "Concept Mastery & Formula Sheet + Guided PYQs")
+        )
         day_buckets[slot].append(
             {
-                "task_id": f"day{slot}_{idx}_concept_review",
+                "task_id": f"day{slot}_{idx}_{act.lower()}",
                 "day": slot,
                 "scheduled_date": (start_date + timedelta(days=slot - 1)).isoformat(),
                 "subject": t["subject"],
@@ -332,18 +419,17 @@ def generate_spaced_repetition_plan(
                 "avg_marks": t["avg_marks"],
                 "appearance_pct": t["appearance_pct"],
                 "potential_gain": t["potential_gain"],
-                "activity_type": "CONCEPT_REVIEW",
-                "title": f"{t['topic']}: Concept Mastery & Formula Sheet + Guided PYQs",
-                "target_difficulty": "Easy",
-                "estimated_minutes": concept_mins,
+                "activity_type": act,
+                "title": f"{t['topic']}: {stage_txt}",
+                "target_difficulty": "Medium" if is_strong_pref else "Easy",
+                "estimated_minutes": dur,
                 "recommended_questions": pyq_cache[t_key][:3],
                 "completed": False,
             }
         )
-        day_mins[slot] += concept_mins
+        day_mins[slot] += dur
         day_topics[slot].add(_normalize_key(t["topic"]))
 
-    # Step 2: Spaced Recall #1 (~2-3 days after Concept Review)
     drill_days: dict[int, int] = {}
     for idx, t in enumerate(focus_topics):
         c_day = concept_days.get(idx)
@@ -357,7 +443,7 @@ def generate_spaced_repetition_plan(
         t_key = f"{t['subject']}::{t['topic']}"
         day_buckets[slot].append(
             {
-                "task_id": f"day{slot}_{idx}_timed_drill",
+                "task_id": f"day{slot}_{idx}_timed_drill_2",
                 "day": slot,
                 "scheduled_date": (start_date + timedelta(days=slot - 1)).isoformat(),
                 "subject": t["subject"],
@@ -377,7 +463,6 @@ def generate_spaced_repetition_plan(
         day_mins[slot] += drill_mins
         day_topics[slot].add(_normalize_key(t["topic"]))
 
-    # Step 3: Spaced Recall #2 (~6-7 days after Concept Review, strictly chronological)
     for idx, t in enumerate(focus_topics):
         c_day = concept_days.get(idx)
         if c_day is None:
@@ -410,8 +495,6 @@ def generate_spaced_repetition_plan(
         day_mins[slot] += rev_mins
         day_topics[slot].add(_normalize_key(t["topic"]))
 
-    # Step 4: Fill Phase 2 & Phase 3 days (and any empty Phase 1 day) with high-yield reinforcement
-    # strictly staying within daily_minutes and max_tasks_per_day!
     top_tier = [t for t in focus_topics if t["appearance_pct"] >= 75.0] or focus_topics[: min(15, len(focus_topics))]
     mixed_dur = min(daily_minutes, 45 if daily_minutes >= 90 else daily_minutes)
     tasks: list[dict[str, Any]] = []
@@ -421,7 +504,6 @@ def generate_spaced_repetition_plan(
         items = day_buckets[day_num]
         if not items and focus_topics:
             if is_long_horizon and day_num > phase2_end:
-                # Phase 3 Peak Sprint: Tier-1 High-Chance PYQ Revision + Mock Simulation Review
                 pick = top_tier[tier_cursor % len(top_tier)]
                 tier_cursor += 1
                 items.append(
@@ -444,7 +526,6 @@ def generate_spaced_repetition_plan(
                     }
                 )
                 day_mins[day_num] += mixed_dur
-                # Add a 2nd light block if budget allows without exceeding daily_minutes
                 rem = daily_minutes - day_mins[day_num]
                 if rem >= 30 and max_tasks_per_day >= 2 and len(top_tier) > 1:
                     pick2 = top_tier[tier_cursor % len(top_tier)]
@@ -471,7 +552,6 @@ def generate_spaced_repetition_plan(
                     )
                     day_mins[day_num] += second_dur
             else:
-                # Phase 1 filler or Phase 2 Multi-Subject Reinforcement
                 pool = top_tier if day_num > phase1_end else focus_topics
                 pick = pool[tier_cursor % len(pool)]
                 tier_cursor += 1
@@ -526,10 +606,14 @@ def generate_spaced_repetition_plan(
         [
             {
                 "phase": 1,
-                "label": "Phase 1: Full Syllabus Mastery (ROI-First)",
+                "label": "Phase 1: Interest-First & Syllabus Mastery" if priority_list else "Phase 1: Full Syllabus Mastery (ROI-First)",
                 "start_day": 1,
                 "end_day": phase1_end,
-                "goal": f"Complete all {len(focus_topics)} syllabus subtopics using spaced repetition (highest 5Y weightage topics first).",
+                "goal": (
+                    f"Start with your chosen subjects ({', '.join(priority_list[:3])}) first, then master all {len(focus_topics)} active subtopics."
+                    if priority_list
+                    else f"Complete all {len(focus_topics)} syllabus subtopics using spaced repetition (highest 5Y weightage topics first)."
+                ),
             },
             {
                 "phase": 2,
@@ -553,6 +637,9 @@ def generate_spaced_repetition_plan(
     return {
         "duration_days": days,
         "daily_minutes": daily_minutes,
+        "strategy_used": resolved_strategy,
+        "priority_subjects": priority_list,
+        "subject_confidence": subject_confidence or {},
         "weak_topics": focus_topics,
         "estimated_marks_coverage": total_marks_covered,
         "expected_score_boost": expected_score_boost,

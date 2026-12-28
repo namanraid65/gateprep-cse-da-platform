@@ -1,14 +1,28 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CalendarCheck2, CheckCircle2, Circle, Play, RefreshCw, Flame } from "lucide-react";
+import {
+  CalendarCheck2,
+  CheckCircle2,
+  Circle,
+  Play,
+  RefreshCw,
+  Flame,
+  UserCheck,
+  SlidersHorizontal,
+} from "lucide-react";
 import AppShell from "../components/AppShell";
 import { apiRequest } from "../utils/api";
 
 export default function StudyPlannerPage() {
   const navigate = useNavigate();
   const [plan, setPlan] = useState(null);
+  const [syllabusSubjects, setSyllabusSubjects] = useState([]);
   const [days, setDays] = useState(14);
   const [dailyMinutes, setDailyMinutes] = useState(90);
+  const [prioritySubjects, setPrioritySubjects] = useState([]);
+  const [subjectConfidence, setSubjectConfidence] = useState({});
+  const [strategy, setStrategy] = useState("auto");
+  const [showConfidenceGrid, setShowConfidenceGrid] = useState(true);
   const [selectedMonth, setSelectedMonth] = useState(1);
   const [showAllFocus, setShowAllFocus] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -16,15 +30,38 @@ export default function StudyPlannerPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    apiRequest("/ai/study-plan")
-      .then((res) => {
-        setPlan(res.plan);
-        if (res.plan?.durationDays) setDays(res.plan.durationDays);
-        if (res.plan?.dailyMinutes) setDailyMinutes(res.plan.dailyMinutes);
+    Promise.all([
+      apiRequest("/ai/study-plan").catch(() => null),
+      apiRequest("/questions/meta/syllabus?stream=CS").catch(() => null),
+    ])
+      .then(([res, syl]) => {
+        if (syl?.syllabus) {
+          setSyllabusSubjects(syl.syllabus.map((s) => s.subject));
+        }
+        if (res?.plan) {
+          setPlan(res.plan);
+          if (res.plan.durationDays) setDays(res.plan.durationDays);
+          if (res.plan.dailyMinutes) setDailyMinutes(res.plan.dailyMinutes);
+          const pref = res.plan.preferences || {};
+          if (Array.isArray(pref.prioritySubjects)) setPrioritySubjects(pref.prioritySubjects);
+          if (pref.subjectConfidence && typeof pref.subjectConfidence === "object") {
+            setSubjectConfidence(pref.subjectConfidence);
+          }
+          if (pref.strategy) setStrategy(pref.strategy);
+        }
       })
-      .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
+
+  const togglePrioritySubject = (subj) => {
+    setPrioritySubjects((prev) =>
+      prev.includes(subj) ? prev.filter((s) => s !== subj) : [...prev, subj]
+    );
+  };
+
+  const setConfidenceFor = (subj, lvl) => {
+    setSubjectConfidence((prev) => ({ ...prev, [subj]: lvl }));
+  };
 
   const generatePlan = async () => {
     setGenerating(true);
@@ -32,7 +69,13 @@ export default function StudyPlannerPage() {
     try {
       const res = await apiRequest("/ai/study-plan/generate", {
         method: "POST",
-        body: { days: Number(days), dailyMinutes: Number(dailyMinutes) },
+        body: {
+          days: Number(days),
+          dailyMinutes: Number(dailyMinutes),
+          prioritySubjects,
+          subjectConfidence,
+          strategy,
+        },
       });
       setPlan(res.plan);
       setSelectedMonth(1);
@@ -149,6 +192,127 @@ export default function StudyPlannerPage() {
               <RefreshCw className={`w-4 h-4 ${generating ? "animate-spin" : ""}`} />
               {generating ? "Building Schedule..." : plan ? "Regenerate Plan" : "Generate My Plan"}
             </button>
+          </div>
+        </div>
+
+        {/* Personalization Questionnaire: Interests & Subject Confidence */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-bold text-sm flex items-center gap-2 text-slate-900 dark:text-white">
+                <UserCheck className="w-4 h-4 text-emerald-600" /> Personalize Your Schedule (What Do You Know &amp; Want First?)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Tell GATEPrep which subjects you enjoy starting with and your current comfort level—every student gets a unique plan tailored to them.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={strategy}
+                onChange={(e) => setStrategy(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold"
+              >
+                <option value="auto">Auto (Start With My Interests + Max Marks)</option>
+                <option value="interest_first">My Interest Subjects Strictly First</option>
+                <option value="max_marks">Pure Max 5Y Marks ROI First</option>
+                <option value="weakest_first">Beginner / Weakest Confidence First</option>
+              </select>
+            </div>
+          </div>
+
+          {/* 1. Interest / Priority Subjects */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                1. Which subjects do you want to tackle FIRST? (Optional · e.g. Maths, PDS/Algorithms, DBMS)
+              </label>
+              {prioritySubjects.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPrioritySubjects([])}
+                  className="text-xs text-blue-700 hover:underline"
+                >
+                  Clear ({prioritySubjects.length})
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {syllabusSubjects.map((s) => {
+                const active = prioritySubjects.includes(s);
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => togglePrioritySubject(s)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                      active
+                        ? "bg-emerald-700 text-white border-emerald-700"
+                        : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-500"
+                    }`}
+                  >
+                    {active ? "★ " : ""}{s}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 2. Per-Subject Confidence Level */}
+          <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                2. How confident are you in each subject?
+                <span className="font-normal text-slate-500 ml-1.5">
+                  (Strong = skip basics, light drills only · Beginner = extra foundation)
+                </span>
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowConfidenceGrid((v) => !v)}
+                className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline"
+              >
+                {showConfidenceGrid ? "Hide Grid" : "Edit Confidence"}
+              </button>
+            </div>
+
+            {showConfidenceGrid && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {syllabusSubjects.map((s) => {
+                  const lvl = subjectConfidence[s] || "moderate";
+                  return (
+                    <div
+                      key={s}
+                      className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate" title={s}>
+                        {s}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {[
+                          { id: "beginner", label: "Beginner", cls: "bg-rose-600 text-white border-rose-600" },
+                          { id: "moderate", label: "Moderate", cls: "bg-blue-700 text-white border-blue-700" },
+                          { id: "strong", label: "Strong", cls: "bg-emerald-600 text-white border-emerald-600" },
+                        ].map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setConfidenceFor(s, opt.id)}
+                            className={`px-2 py-0.5 rounded border font-semibold transition ${
+                              lvl === opt.id
+                                ? opt.cls
+                                : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
