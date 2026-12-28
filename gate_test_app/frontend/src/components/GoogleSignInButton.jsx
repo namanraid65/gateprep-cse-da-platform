@@ -109,13 +109,18 @@ export default function GoogleSignInButton({
           },
         });
         btnContainerRef.current.innerHTML = "";
+        const containerW = Math.floor(
+          btnContainerRef.current.parentElement?.getBoundingClientRect().width ||
+            btnContainerRef.current.getBoundingClientRect().width ||
+            280
+        );
         window.google.accounts.id.renderButton(btnContainerRef.current, {
           type: "standard",
           theme: dark ? "filled_black" : "outline",
           size: "large",
           text: "continue_with",
           shape: "rectangular",
-          width: Math.min(360, btnContainerRef.current.offsetWidth || 340),
+          width: Math.max(200, Math.min(360, containerW)),
         });
         setGsiReady(true);
       })
@@ -143,7 +148,7 @@ export default function GoogleSignInButton({
   if (clientId) {
     return (
       <div className={`w-full flex flex-col items-center ${disabled || busy ? "opacity-60 pointer-events-none" : ""}`}>
-        <div ref={btnContainerRef} className="w-full flex justify-center min-h-[42px]" />
+        <div ref={btnContainerRef} className="w-full max-w-full overflow-hidden flex justify-center min-h-[42px]" />
         {!gsiReady && (
           <button
             type="button"
