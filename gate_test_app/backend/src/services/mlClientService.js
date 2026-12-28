@@ -411,6 +411,7 @@ async function buildFiveYearSubtopicCatalog(stream = "CS") {
     if (!agg.has(key)) {
       agg.set(key, {
         subject: q.subject,
+        group_topic: q.topic || "",
         topic: q.subtopic || q.topic,
         subtopic: q.subtopic || q.topic,
         papers: new Set(),
@@ -425,6 +426,7 @@ async function buildFiveYearSubtopicCatalog(stream = "CS") {
   return [...agg.values()]
     .map((d) => ({
       subject: d.subject,
+      group_topic: d.group_topic,
       topic: d.topic,
       subtopic: d.subtopic,
       avg_marks: Number((d.marks / paperCount).toFixed(2)),

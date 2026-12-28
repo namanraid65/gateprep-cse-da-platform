@@ -12,112 +12,126 @@ DEFAULT_PRIORITY_TOPICS = [
         "topic": "Quantitative Aptitude",
         "avg_marks": 5.38,
         "appearance_pct": 100.0,
-        "accuracy": 55.0,
+        "accuracy": 50.0,
     },
     {
         "subject": "Compiler Design",
         "topic": "Lexical analysis, parsing, syntax-directed translation",
         "avg_marks": 4.12,
         "appearance_pct": 100.0,
-        "accuracy": 50.0,
+        "accuracy": 48.0,
     },
     {
         "subject": "Algorithms",
         "topic": "Graph traversals, minimum spanning trees, shortest paths",
         "avg_marks": 4.00,
         "appearance_pct": 100.0,
-        "accuracy": 52.0,
+        "accuracy": 50.0,
     },
     {
         "subject": "Programming and Data Structures",
         "topic": "Trees, binary search trees, binary heaps",
         "avg_marks": 3.38,
         "appearance_pct": 100.0,
-        "accuracy": 55.0,
+        "accuracy": 52.0,
     },
     {
         "subject": "Operating System",
         "topic": "Memory management and virtual memory",
         "avg_marks": 3.25,
         "appearance_pct": 100.0,
-        "accuracy": 52.0,
+        "accuracy": 50.0,
     },
     {
         "subject": "Programming and Data Structures",
         "topic": "Programming in C",
         "avg_marks": 3.12,
         "appearance_pct": 100.0,
-        "accuracy": 58.0,
+        "accuracy": 54.0,
     },
     {
         "subject": "Computer Organization and Architecture",
         "topic": "Memory interfacing and hierarchy: performance, cache memory mapping",
         "avg_marks": 3.50,
         "appearance_pct": 87.5,
-        "accuracy": 50.0,
+        "accuracy": 48.0,
     },
     {
         "subject": "Computer Networks",
         "topic": "IPv4 - Fragmentation, CIDR Notation, Network Address Translation",
         "avg_marks": 2.88,
         "appearance_pct": 100.0,
-        "accuracy": 54.0,
+        "accuracy": 52.0,
     },
     {
         "subject": "Theory of Computation",
         "topic": "Context-free grammars and push-down automata",
         "avg_marks": 2.75,
         "appearance_pct": 100.0,
-        "accuracy": 52.0,
+        "accuracy": 50.0,
     },
     {
         "subject": "Digital Logic",
         "topic": "Design of combinational and sequential circuits",
         "avg_marks": 2.75,
         "appearance_pct": 100.0,
-        "accuracy": 55.0,
+        "accuracy": 52.0,
     },
     {
         "subject": "General Aptitude",
         "topic": "Spatial Aptitude",
         "avg_marks": 2.75,
         "appearance_pct": 100.0,
-        "accuracy": 58.0,
+        "accuracy": 54.0,
     },
     {
         "subject": "Databases",
         "topic": "Relational model: relational algebra, tuple calculus, SQL",
         "avg_marks": 2.50,
         "appearance_pct": 100.0,
-        "accuracy": 56.0,
+        "accuracy": 54.0,
     },
     {
         "subject": "Theory of Computation",
         "topic": "Regular expressions and finite automata",
         "avg_marks": 2.38,
         "appearance_pct": 100.0,
-        "accuracy": 58.0,
+        "accuracy": 55.0,
     },
     {
         "subject": "Engineering Mathematics",
         "topic": "Conditional probability and Bayes theorem",
         "avg_marks": 2.38,
         "appearance_pct": 87.5,
-        "accuracy": 52.0,
+        "accuracy": 50.0,
     },
     {
         "subject": "Digital Logic",
         "topic": "Number representation and arithmetic (fixed and floating point)",
         "avg_marks": 2.25,
         "appearance_pct": 100.0,
-        "accuracy": 60.0,
+        "accuracy": 56.0,
     },
     {
         "subject": "Programming and Data Structures",
         "topic": "Arrays, stacks, queues, linked lists",
         "avg_marks": 2.50,
         "appearance_pct": 87.5,
-        "accuracy": 58.0,
+        "accuracy": 54.0,
+    },
+    {
+        "subject": "Engineering Mathematics",
+        "topic": "Graphs: connectivity, matching, colouring",
+        "avg_marks": 2.62,
+        "appearance_pct": 62.5,
+        "accuracy": 50.0,
+    },
+    {
+        "subject": "Computer Organization and Architecture",
+        "topic": "Instruction set and addressing modes",
+        "avg_marks": 2.12,
+        "appearance_pct": 87.5,
+        "accuracy": 52.0,
     },
 ]
 
@@ -132,29 +146,45 @@ def _normalize_key(text: str) -> str:
     return " ".join((text or "").lower().split())
 
 
-def _compute_roi_fields(entry: dict[str, Any], weight_lookup: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _compute_roi_fields(
+    entry: dict[str, Any],
+    weight_lookup: dict[str, dict[str, Any]],
+    subject_best_lookup: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    subj = entry["subject"]
     t_name = entry["topic"]
-    w = weight_lookup.get(_normalize_key(t_name))
+    nk = _normalize_key(t_name)
+    sk = _normalize_key(subj)
+
+    w = weight_lookup.get(nk)
+    # If coarse topic equals subject/parent group (e.g. "Operating System" or "Calculus"), upgrade to its top 5Y subtopic
+    if not w and (nk == sk or nk in ("calculus", "linear algebra", "discrete mathematics", "probability and statistics")):
+        w = subject_best_lookup.get(nk) or subject_best_lookup.get(sk)
+        if w:
+            t_name = w["topic"]
+
     if not w:
-        # Partial substring match for legacy/short topic names
-        nk = _normalize_key(t_name)
         for k, cand in weight_lookup.items():
             if nk in k or k in nk:
                 w = cand
                 break
 
-    avg_marks = float(entry.get("avg_marks") or (w["avg_marks"] if w else 1.5))
-    appearance_pct = float(entry.get("appearance_pct") or (w["appearance_pct"] if w else 60.0))
+    if not w:
+        w = subject_best_lookup.get(sk)
+
+    avg_marks = float(entry.get("avg_marks") or (w["avg_marks"] if w else 1.8))
+    appearance_pct = float(entry.get("appearance_pct") or (w["appearance_pct"] if w else 70.0))
     acc = max(0.0, min(100.0, float(entry.get("accuracy", 50.0))))
     incorrect = int(entry.get("incorrect", 0))
 
-    # Recoverable Marks ROI = Expected Weight in Paper * (1 - Accuracy) + bonus for repeated errors
+    # Recoverable Marks ROI = Expected Weight in Paper * Weakness Gap + error urgency bonus
     appearance_prob = appearance_pct / 100.0
     potential_gain = round(avg_marks * appearance_prob * max(0.25, 1.0 - acc / 100.0), 2)
     roi_score = round(potential_gain + 0.35 * min(incorrect, 4), 3)
 
     return {
         **entry,
+        "topic": t_name,
         "avg_marks": round(avg_marks, 2),
         "appearance_pct": round(appearance_pct, 1),
         "potential_gain": potential_gain,
@@ -171,25 +201,44 @@ def generate_spaced_repetition_plan(
 ) -> dict[str, Any]:
     """
     Max-Marks Score-Optimizing Spaced-Repetition Planner:
-    1. Identifies weak topics (<75% accuracy or >=2 incorrect) AND untouched 100%-chance high-weightage subtopics.
-    2. Ranks all candidates by Expected Recoverable Marks (5Y Avg Marks x Appearance Prob x Weakness Gap).
-    3. Schedules spaced-repetition cycles (Day +0 -> Day +2 -> Day +6) so highest-mark subtopics lock in early.
+    1. Upgrades coarse weak subjects/topics to highest-yield 5Y subtopics and preserves subtopic accuracy.
+    2. Competes weak attempted topics WITH untouched 100%-chance high-weightage subtopics in the SAME Score-ROI ranking.
+    3. Schedules top Expected Recoverable Marks subtopics first across Day +0 -> Day +2 -> Day +6.
     """
     days = max(7, min(30, int(days)))
     catalog = high_yield_catalog if high_yield_catalog else DEFAULT_PRIORITY_TOPICS
 
     weight_lookup: dict[str, dict[str, Any]] = {}
-    for item in DEFAULT_PRIORITY_TOPICS:
-        weight_lookup[_normalize_key(item["topic"])] = item
-    for item in catalog:
-        t_name = item.get("subtopic") or item.get("topic") or ""
+    subject_best_lookup: dict[str, dict[str, Any]] = {}
+
+    def _register(subj: str, topic_name: str, group_name: str, avg_m: float, app_pct: float) -> None:
+        item = {
+            "subject": subj,
+            "topic": topic_name,
+            "avg_marks": float(avg_m),
+            "appearance_pct": float(app_pct),
+        }
+        weight_lookup[_normalize_key(topic_name)] = item
+        for grp in (_normalize_key(subj), _normalize_key(group_name)):
+            if not grp:
+                continue
+            prev = subject_best_lookup.get(grp)
+            cur_val = item["avg_marks"] * item["appearance_pct"]
+            if not prev or cur_val > prev["avg_marks"] * prev["appearance_pct"]:
+                subject_best_lookup[grp] = item
+
+    for d in DEFAULT_PRIORITY_TOPICS:
+        _register(d["subject"], d["topic"], "", d["avg_marks"], d["appearance_pct"])
+    for d in catalog:
+        t_name = d.get("subtopic") or d.get("topic") or ""
         if t_name:
-            weight_lookup[_normalize_key(t_name)] = {
-                "subject": item.get("subject", "General"),
-                "topic": t_name,
-                "avg_marks": float(item.get("avg_marks", 1.5)),
-                "appearance_pct": float(item.get("appearance_pct", 60.0)),
-            }
+            _register(
+                d.get("subject", "General"),
+                t_name,
+                d.get("group_topic", ""),
+                float(d.get("avg_marks", 1.5)),
+                float(d.get("appearance_pct", 60.0)),
+            )
 
     cleaned = [
         {
@@ -203,47 +252,45 @@ def generate_spaced_repetition_plan(
     ]
 
     strong_topics = {_normalize_key(c["topic"]) for c in cleaned if c["accuracy"] >= 75.0 and c["incorrect"] < 2}
-    weak_candidates = [
-        _compute_roi_fields(c, weight_lookup)
-        for c in cleaned
-        if c["accuracy"] < 75.0 or c["incorrect"] >= 2
-    ]
+    candidate_map: dict[str, dict[str, Any]] = {}
 
-    # Target enough high-yield subtopics to saturate the plan horizon & maximize total GATE marks
-    target_focus_count = min(10, max(6, round((days * daily_minutes) / 180)))
+    for c in cleaned:
+        if c["accuracy"] < 75.0 or c["incorrect"] >= 2:
+            enriched = _compute_roi_fields(c, weight_lookup, subject_best_lookup)
+            ek = _normalize_key(enriched["topic"])
+            if ek not in strong_topics:
+                prev = candidate_map.get(ek)
+                if not prev or enriched["roi_score"] > prev["roi_score"]:
+                    candidate_map[ek] = enriched
 
-    existing_keys = {_normalize_key(c["topic"]) for c in weak_candidates}
-    if len(weak_candidates) < target_focus_count:
-        sorted_catalog = sorted(
-            catalog,
-            key=lambda d: float(d.get("avg_marks", 1.5)) * (float(d.get("appearance_pct", 60.0)) / 100.0),
-            reverse=True,
+    # Always throw top untouched high-yield 5Y subtopics into the ROI pool so max marks are prioritized!
+    for d in catalog:
+        t_name = d.get("subtopic") or d.get("topic") or ""
+        nk = _normalize_key(t_name)
+        if not nk or nk in strong_topics or nk in candidate_map:
+            continue
+        enriched = _compute_roi_fields(
+            {
+                "subject": d.get("subject", "General"),
+                "topic": t_name,
+                "accuracy": float(d.get("accuracy", 50.0)),
+                "incorrect": 0,
+                "avg_marks": d.get("avg_marks"),
+                "appearance_pct": d.get("appearance_pct"),
+            },
+            weight_lookup,
+            subject_best_lookup,
         )
-        for d in sorted_catalog:
-            t_name = d.get("subtopic") or d.get("topic") or ""
-            nk = _normalize_key(t_name)
-            if not nk or nk in existing_keys or nk in strong_topics:
-                continue
-            weak_candidates.append(
-                _compute_roi_fields(
-                    {
-                        "subject": d.get("subject", "General"),
-                        "topic": t_name,
-                        "accuracy": float(d.get("accuracy", 52.0)),
-                        "incorrect": 0,
-                        "avg_marks": d.get("avg_marks"),
-                        "appearance_pct": d.get("appearance_pct"),
-                    },
-                    weight_lookup,
-                )
-            )
-            existing_keys.add(nk)
-            if len(weak_candidates) >= target_focus_count:
-                break
+        candidate_map[nk] = enriched
 
-    # Sort strictly by Expected Recoverable Marks ROI descending (Max Marks First!)
-    weak_candidates.sort(key=lambda x: (x["roi_score"], x["avg_marks"], -x["accuracy"]), reverse=True)
-    focus_topics = weak_candidates[:target_focus_count]
+    # Target enough top subtopics to cover maximum expected marks within study horizon
+    target_focus_count = min(12, max(8, round((days * daily_minutes) / 140)))
+    all_ranked = sorted(
+        candidate_map.values(),
+        key=lambda x: (x["roi_score"], x["avg_marks"], -x["accuracy"]),
+        reverse=True,
+    )
+    focus_topics = all_ranked[:target_focus_count]
 
     start_date = datetime.now(timezone.utc).date()
     day_buckets: dict[int, list[dict[str, Any]]] = {d: [] for d in range(1, days + 1)}
