@@ -278,7 +278,8 @@ router.get("/study-plan", requireAuth, async (req, res, next) => {
 router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
   try {
     const days = Math.min(365, Math.max(7, Number(req.body?.days) || 14));
-    const dailyMinutes = Math.min(360, Math.max(30, Number(req.body?.dailyMinutes) || 90));
+    const dailyMinutes = Math.min(600, Math.max(30, Number(req.body?.dailyMinutes) || 90));
+    const studyDaysPerWeek = Math.min(7, Math.max(5, Number(req.body?.studyDaysPerWeek) || 7));
     const prioritySubjects = Array.isArray(req.body?.prioritySubjects) ? req.body.prioritySubjects.filter(Boolean) : [];
     const subjectConfidence =
       req.body?.subjectConfidence && typeof req.body.subjectConfidence === "object" ? req.body.subjectConfidence : {};
@@ -288,6 +289,7 @@ router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
       userId: req.user._id,
       days,
       dailyMinutes,
+      studyDaysPerWeek,
       prioritySubjects,
       subjectConfidence,
       strategy,
@@ -301,16 +303,17 @@ router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
     const customLabel = prioritySubjects.length
       ? `Personalized (${prioritySubjects.slice(0, 2).join(", ")}${prioritySubjects.length > 2 ? "…" : ""}) `
       : "";
+    const weeklyHrs = Number(((dailyMinutes * studyDaysPerWeek) / 60).toFixed(1));
 
     const plan = await StudyPlan.create({
       userId: req.user._id,
-      title: `${horizonLabel} ${customLabel}GATE Study Plan (${dailyMinutes}m/day)`,
+      title: `${horizonLabel} ${customLabel}GATE Plan (${dailyMinutes}m/day · ${weeklyHrs}h/wk)`,
       durationDays: generated.duration_days,
       dailyMinutes: generated.daily_minutes,
       estimatedMarksCoverage: generated.estimated_marks_coverage || 0,
       expectedScoreBoost: generated.expected_score_boost || 0,
       roadmapPhases: generated.roadmap_phases || [],
-      preferences: { prioritySubjects, subjectConfidence, strategy: generated.strategy_used || strategy },
+      preferences: { prioritySubjects, subjectConfidence, strategy: generated.strategy_used || strategy, studyDaysPerWeek },
       weakTopics: generated.weak_topics || [],
       tasks: (generated.tasks || []).map((t) => ({
         taskId: t.task_id,

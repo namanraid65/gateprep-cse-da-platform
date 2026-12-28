@@ -444,6 +444,7 @@ export async function generateStudyPlanFromMl({
   userId,
   days = 14,
   dailyMinutes = 90,
+  studyDaysPerWeek = 7,
   prioritySubjects = [],
   subjectConfidence = {},
   strategy = "auto",
@@ -460,6 +461,7 @@ export async function generateStudyPlanFromMl({
         topic_performance: profile.topic_performance,
         days,
         daily_minutes: dailyMinutes,
+        study_days_per_week: studyDaysPerWeek,
         high_yield_catalog: highYieldCatalog,
         priority_subjects: prioritySubjects,
         subject_confidence: subjectConfidence,
@@ -526,8 +528,9 @@ export async function generateStudyPlanFromMl({
     const secondMins = Math.min(dailyMinutes - blockMins, 35);
     const tasks = [];
     for (let d = 1; d <= days; d++) {
+      if (((d - 1) % 7) >= studyDaysPerWeek) continue;
       const dt = new Date(today.getTime() + (d - 1) * 86400000).toISOString().slice(0, 10);
-      if (d % 7 === 0) {
+      if (((d - 1) % 7) === studyDaysPerWeek - 1) {
         tasks.push({
           task_id: `day${d}_fallback_mock`,
           day: d,

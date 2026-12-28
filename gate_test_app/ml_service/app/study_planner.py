@@ -106,6 +106,7 @@ def generate_spaced_repetition_plan(
     rag_engine: GateRagEngine | None = None,
     days: int = 14,
     daily_minutes: int = 90,
+    study_days_per_week: int = 7,
     high_yield_catalog: list[dict[str, Any]] | None = None,
     priority_subjects: list[str] | None = None,
     subject_confidence: dict[str, str] | None = None,
@@ -122,10 +123,11 @@ def generate_spaced_repetition_plan(
       * `weakest_first`: Targets Beginner / lowest-accuracy subjects first.
       * `max_marks`: Targets highest 5Y Expected Recoverable Marks across all subjects.
     - Subjects marked `strong` skip basic Concept Reviews (only light drills if needed).
-    - Strictly obeys daily_minutes & <= 2-3 topics/day.
+    - Strictly obeys daily_minutes, study_days_per_week (5/6/7), & <= 2-4 topics/day.
     """
     days = max(7, min(365, int(days)))
-    daily_minutes = max(30, min(360, int(daily_minutes)))
+    daily_minutes = max(30, min(600, int(daily_minutes)))
+    study_days_per_week = max(5, min(7, int(study_days_per_week)))
     catalog = high_yield_catalog if high_yield_catalog else DEFAULT_PRIORITY_TOPICS
 
     priority_list = [s for s in (priority_subjects or []) if s]
@@ -240,19 +242,28 @@ def generate_spaced_repetition_plan(
     elif daily_minutes <= 120:
         max_tasks_per_day = 2
         concept_mins, drill_mins, rev_mins = 45, 35, 35
-    else:
+    elif daily_minutes < 240:
         max_tasks_per_day = 3
         concept_mins, drill_mins, rev_mins = 60, 45, 45
+    else:
+        max_tasks_per_day = 4
+        concept_mins, drill_mins, rev_mins = 75, 55, 55
+
+    def _is_rest_day(d: int) -> bool:
+        return ((d - 1) % 7) >= study_days_per_week
 
     mock_mins = min(daily_minutes, 90 if daily_minutes >= 90 else daily_minutes)
-    mock_days = {d for d in range(1, days + 1) if d % 7 == 0}
+    mock_days = {
+        d for d in range(1, days + 1) if not _is_rest_day(d) and ((d - 1) % 7) == (study_days_per_week - 1)
+    }
 
     is_long_horizon = days >= 60
     phase1_end = max(14, int(days * 0.68)) if is_long_horizon else max(2, days - 1)
     phase2_end = max(phase1_end + 7, int(days * 0.88)) if is_long_horizon else days
 
     phase1_available = sum(
-        daily_minutes - (mock_mins if d in mock_days else 0) for d in range(1, phase1_end + 1)
+        0 if _is_rest_day(d) else (daily_minutes - (mock_mins if d in mock_days else 0))
+        for d in range(1, phase1_end + 1)
     )
     cycle_cost = concept_mins + drill_mins + rev_mins
 
@@ -314,6 +325,8 @@ def generate_spaced_repetition_plan(
 
     def _can_place(d: int, topic_name: str, dur: int) -> bool:
         if d < 1 or d > days:
+            return False
+        if _is_rest_day(d):
             return False
         if len(day_buckets[d]) >= max_tasks_per_day:
             return False
@@ -391,7 +404,7 @@ def generate_spaced_repetition_plan(
         else:
             pyq_cache[t_key] = []
 
-    p1_non_mock = [d for d in range(1, max(2, phase1_end + 1)) if d not in mock_days]
+    p1_non_mock = [d for d in range(1, max(2, phase1_end + 1)) if d not in mock_days and not _is_rest_day(d)]
     concept_days: dict[int, int] = {}
     for idx, t in enumerate(focus_topics):
         pref = p1_non_mock[int((idx * len(p1_non_mock)) / max(1, len(focus_topics)))] if p1_non_mock else ((idx % phase1_end) + 1)
@@ -501,6 +514,8 @@ def generate_spaced_repetition_plan(
     tier_cursor = 0
 
     for day_num in range(1, days + 1):
+        if _is_rest_day(day_num):
+            continue
         items = day_buckets[day_num]
         if not items and focus_topics:
             if is_long_horizon and day_num > phase2_end:

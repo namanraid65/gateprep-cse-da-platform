@@ -19,6 +19,10 @@ export default function StudyPlannerPage() {
   const [syllabusSubjects, setSyllabusSubjects] = useState([]);
   const [days, setDays] = useState(14);
   const [dailyMinutes, setDailyMinutes] = useState(90);
+  const [paceMode, setPaceMode] = useState("daily"); // "daily" | "weekly"
+  const [dailyHoursInput, setDailyHoursInput] = useState(1.5);
+  const [weeklyHoursInput, setWeeklyHoursInput] = useState(10.5);
+  const [studyDaysPerWeek, setStudyDaysPerWeek] = useState(7);
   const [prioritySubjects, setPrioritySubjects] = useState([]);
   const [subjectConfidence, setSubjectConfidence] = useState({});
   const [strategy, setStrategy] = useState("auto");
@@ -41,8 +45,16 @@ export default function StudyPlannerPage() {
         if (res?.plan) {
           setPlan(res.plan);
           if (res.plan.durationDays) setDays(res.plan.durationDays);
-          if (res.plan.dailyMinutes) setDailyMinutes(res.plan.dailyMinutes);
+          if (res.plan.dailyMinutes) {
+            setDailyMinutes(res.plan.dailyMinutes);
+            setDailyHoursInput(Number((res.plan.dailyMinutes / 60).toFixed(2)));
+          }
           const pref = res.plan.preferences || {};
+          if (pref.studyDaysPerWeek) setStudyDaysPerWeek(pref.studyDaysPerWeek);
+          const sd = pref.studyDaysPerWeek || 7;
+          if (res.plan.dailyMinutes) {
+            setWeeklyHoursInput(Number(((res.plan.dailyMinutes * sd) / 60).toFixed(1)));
+          }
           if (Array.isArray(pref.prioritySubjects)) setPrioritySubjects(pref.prioritySubjects);
           if (pref.subjectConfidence && typeof pref.subjectConfidence === "object") {
             setSubjectConfidence(pref.subjectConfidence);
@@ -63,6 +75,48 @@ export default function StudyPlannerPage() {
     setSubjectConfidence((prev) => ({ ...prev, [subj]: lvl }));
   };
 
+  const computedDailyMinutes =
+    paceMode === "weekly"
+      ? Math.max(30, Math.min(600, Math.round((Number(weeklyHoursInput || 1) * 60) / Math.max(5, studyDaysPerWeek))))
+      : Math.max(30, Math.min(600, Math.round(Number(dailyHoursInput || 0.5) * 60)));
+
+  const handleDailyHoursChange = (val) => {
+    const hrs = Math.max(0.5, Math.min(10, Number(val) || 0.5));
+    setDailyHoursInput(hrs);
+    const dm = Math.round(hrs * 60);
+    setDailyMinutes(dm);
+    setWeeklyHoursInput(Number(((dm * studyDaysPerWeek) / 60).toFixed(1)));
+  };
+
+  const handleWeeklyHoursChange = (val) => {
+    const hrs = Math.max(3, Math.min(70, Number(val) || 3));
+    setWeeklyHoursInput(hrs);
+    const dm = Math.max(30, Math.min(600, Math.round((hrs * 60) / Math.max(5, studyDaysPerWeek))));
+    setDailyMinutes(dm);
+    setDailyHoursInput(Number((dm / 60).toFixed(2)));
+  };
+
+  const handleStudyDaysChange = (sd) => {
+    setStudyDaysPerWeek(sd);
+    if (paceMode === "weekly") {
+      const dm = Math.max(30, Math.min(600, Math.round((Number(weeklyHoursInput || 7) * 60) / sd)));
+      setDailyMinutes(dm);
+      setDailyHoursInput(Number((dm / 60).toFixed(2)));
+    } else {
+      setWeeklyHoursInput(Number(((dailyMinutes * sd) / 60).toFixed(1)));
+    }
+  };
+
+  const handleTargetDateChange = (isoDate) => {
+    if (!isoDate) return;
+    const target = new Date(`${isoDate}T00:00:00`);
+    const now = new Date();
+    const diffDays = Math.ceil((target.getTime() - now.getTime()) / 86400000);
+    if (Number.isFinite(diffDays)) {
+      setDays(Math.max(7, Math.min(365, diffDays)));
+    }
+  };
+
   const generatePlan = async () => {
     setGenerating(true);
     setError("");
@@ -71,7 +125,8 @@ export default function StudyPlannerPage() {
         method: "POST",
         body: {
           days: Number(days),
-          dailyMinutes: Number(dailyMinutes),
+          dailyMinutes: computedDailyMinutes,
+          studyDaysPerWeek: Number(studyDaysPerWeek),
           prioritySubjects,
           subjectConfidence,
           strategy,
@@ -127,71 +182,188 @@ export default function StudyPlannerPage() {
     <AppShell title="Personalized Spaced-Repetition Study Planner">
       <div className="space-y-6">
         {/* Generator Controls */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-wrap items-end justify-between gap-4">
-          <div className="space-y-1 max-w-xl">
-            <h2 className="font-bold text-base flex items-center gap-2">
-              <CalendarCheck2 className="w-5 h-5 text-blue-700" /> Max-Marks GATE Study Schedule Generator
-            </h2>
-            <p className="text-xs text-slate-500">
-              Ranks weak &amp; untouched subtopics by <strong>Expected Recoverable Marks</strong> (5-Year Avg Marks × Paper Appearance % × Accuracy Gap) using spaced repetition (Concept Review → Day +2 → Day +6) so every hour targets maximum GATE score.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-end gap-3 text-xs">
-            <div>
-              <label className="block font-semibold mb-1">Plan Horizon (Sprint → 11 Months)</label>
-              <select
-                value={[7, 14, 21, 30, 60, 90, 180, 270, 330, 365].includes(days) ? days : "custom"}
-                onChange={(e) => {
-                  if (e.target.value !== "custom") setDays(Number(e.target.value));
-                }}
-                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold"
-              >
-                <option value={7}>7 Days (1-Week Sprint)</option>
-                <option value={14}>14 Days (2-Week Boost)</option>
-                <option value={21}>21 Days (3-Week Cycle)</option>
-                <option value={30}>1 Month (30 Days)</option>
-                <option value={60}>2 Months (60 Days)</option>
-                <option value={90}>3 Months (90 Days)</option>
-                <option value={180}>6 Months (180 Days)</option>
-                <option value={270}>9 Months (270 Days)</option>
-                <option value={330}>11 Months (330 Days · Full GATE Roadmap)</option>
-                <option value={365}>12 Months (365 Days · Full Year)</option>
-                <option value="custom">Custom ({days} Days)</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">Or Exact Days</label>
-              <input
-                type="number"
-                min={7}
-                max={365}
-                value={days}
-                onChange={(e) => setDays(Math.max(7, Math.min(365, Number(e.target.value) || 7)))}
-                className="w-20 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">Daily Study Time</label>
-              <select
-                value={dailyMinutes}
-                onChange={(e) => setDailyMinutes(Number(e.target.value))}
-                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-              >
-                <option value={60}>60 min / day</option>
-                <option value={90}>90 min / day</option>
-                <option value={120}>120 min / day</option>
-                <option value={180}>180 min / day</option>
-              </select>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1 max-w-xl">
+              <h2 className="font-bold text-base flex items-center gap-2">
+                <CalendarCheck2 className="w-5 h-5 text-blue-700" /> Max-Marks GATE Study Schedule Generator
+              </h2>
+              <p className="text-xs text-slate-500">
+                Enter exact <strong>days left for GATE</strong> (or target exam date) and how much you study{" "}
+                <strong>per day or per week</strong>. We enforce realistic daily limits and target maximum GATE marks first.
+              </p>
             </div>
             <button
               type="button"
               disabled={generating}
               onClick={generatePlan}
-              className="px-4 py-2 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-bold flex items-center gap-2 disabled:opacity-60"
+              className="px-4 py-2.5 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold flex items-center gap-2 disabled:opacity-60"
             >
               <RefreshCw className={`w-4 h-4 ${generating ? "animate-spin" : ""}`} />
               {generating ? "Building Schedule..." : plan ? "Regenerate Plan" : "Generate My Plan"}
             </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-200 dark:border-slate-800 text-xs">
+            {/* 1. How many days left for GATE */}
+            <div className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 space-y-2">
+              <label className="block font-bold text-slate-700 dark:text-slate-200">
+                How many days are left for GATE?
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={7}
+                  max={365}
+                  value={days}
+                  onChange={(e) => setDays(Math.max(7, Math.min(365, Number(e.target.value) || 7)))}
+                  aria-label="Days left for GATE"
+                  className="w-24 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-sm"
+                />
+                <span className="text-slate-500 font-medium">days (~{(days / 30).toFixed(1)} months)</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {[
+                  { d: 14, lbl: "14d" },
+                  { d: 30, lbl: "1M" },
+                  { d: 90, lbl: "3M" },
+                  { d: 180, lbl: "6M" },
+                  { d: 330, lbl: "11M" },
+                  { d: 365, lbl: "1Y" },
+                ].map((q) => (
+                  <button
+                    key={q.d}
+                    type="button"
+                    onClick={() => setDays(q.d)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                      days === q.d
+                        ? "bg-blue-900 text-white border-blue-900"
+                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {q.lbl}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <span className="text-[11px] text-slate-500">Or pick Exam Date:</span>
+                <input
+                  type="date"
+                  onChange={(e) => handleTargetDateChange(e.target.value)}
+                  className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                />
+              </div>
+            </div>
+
+            {/* 2. Study hours per day OR per week */}
+            <div className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="font-bold text-slate-700 dark:text-slate-200">How much can you study?</label>
+                <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 overflow-hidden text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setPaceMode("daily")}
+                    className={`px-2.5 py-1 ${
+                      paceMode === "daily" ? "bg-blue-900 text-white" : "bg-white dark:bg-slate-900 text-slate-600"
+                    }`}
+                  >
+                    Per Day
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaceMode("weekly")}
+                    className={`px-2.5 py-1 ${
+                      paceMode === "weekly" ? "bg-blue-900 text-white" : "bg-white dark:bg-slate-900 text-slate-600"
+                    }`}
+                  >
+                    Per Week
+                  </button>
+                </div>
+              </div>
+
+              {paceMode === "daily" ? (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={0.5}
+                    max={10}
+                    value={dailyHoursInput}
+                    onChange={(e) => handleDailyHoursChange(e.target.value)}
+                    aria-label="Hours per day"
+                    className="w-24 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-sm"
+                  />
+                  <span className="text-slate-500 font-medium">
+                    hrs / day ({computedDailyMinutes} mins · {Number(((computedDailyMinutes * studyDaysPerWeek) / 60).toFixed(1))}h/wk)
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    step="1"
+                    min={3}
+                    max={70}
+                    value={weeklyHoursInput}
+                    onChange={(e) => handleWeeklyHoursChange(e.target.value)}
+                    aria-label="Hours per week"
+                    className="w-24 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-sm"
+                  />
+                  <span className="text-slate-500 font-medium">
+                    hrs / week (= {computedDailyMinutes} mins / study day)
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-1">
+                {(paceMode === "daily" ? [1, 1.5, 2, 3, 4, 6] : [7, 10, 14, 21, 28, 35]).map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => (paceMode === "daily" ? handleDailyHoursChange(val) : handleWeeklyHoursChange(val))}
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                      (paceMode === "daily" ? Number(dailyHoursInput) === val : Number(weeklyHoursInput) === val)
+                        ? "bg-blue-900 text-white border-blue-900"
+                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {val}h{paceMode === "daily" ? "/d" : "/wk"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 3. Active Study Days Per Week */}
+            <div className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 space-y-2">
+              <label className="block font-bold text-slate-700 dark:text-slate-200">
+                Active Study Days per Week
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { n: 5, lbl: "5 Days (Wknds Off)" },
+                  { n: 6, lbl: "6 Days (Sun Off)" },
+                  { n: 7, lbl: "7 Days (Daily)" },
+                ].map((opt) => (
+                  <button
+                    key={opt.n}
+                    type="button"
+                    onClick={() => handleStudyDaysChange(opt.n)}
+                    className={`px-2 py-2 rounded-lg text-[11px] font-semibold border transition ${
+                      studyDaysPerWeek === opt.n
+                        ? "bg-emerald-700 text-white border-emerald-700"
+                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {opt.lbl}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {studyDaysPerWeek === 7
+                  ? "Weekly mock checkpoints run every 7th day."
+                  : `${7 - studyDaysPerWeek} rest day(s) kept free every week; mock runs Day ${studyDaysPerWeek}.`}
+              </div>
+            </div>
           </div>
         </div>
 

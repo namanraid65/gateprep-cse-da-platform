@@ -140,3 +140,13 @@ def test_semantic_search_tutor_and_study_plan():
     assert all(w["subject"] != "Compiler Design" for w in plan_a["weak_topics"])
     assert plan_b["tasks"][0]["subject"] == "Operating System"
     assert plan_a["tasks"][0]["topic"] != plan_b["tasks"][0]["topic"]
+
+    # Verify weekly rest days when study_days_per_week=6 (Sunday Day 7 & 14 rest-free)
+    weekly_rest = client.post(
+        "/study-plan",
+        json={"topic_performance": [], "days": 14, "daily_minutes": 140, "study_days_per_week": 6},
+    ).json()
+    scheduled_days = {t["day"] for t in weekly_rest["tasks"]}
+    assert 7 not in scheduled_days
+    assert 14 not in scheduled_days
+    assert 6 in scheduled_days

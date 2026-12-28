@@ -58,7 +58,8 @@ class TutorAskInput(BaseModel):
 class StudyPlanInput(BaseModel):
     topic_performance: list[dict[str, Any]] = Field(default_factory=list)
     days: int = Field(14, ge=7, le=365)
-    daily_minutes: int = Field(90, ge=20, le=360)
+    daily_minutes: int = Field(90, ge=20, le=600)
+    study_days_per_week: int = Field(7, ge=5, le=7)
     high_yield_catalog: list[dict[str, Any]] = Field(default_factory=list)
     priority_subjects: list[str] = Field(default_factory=list)
     subject_confidence: dict[str, str] = Field(default_factory=dict)
@@ -136,6 +137,7 @@ def create_study_plan(payload: StudyPlanInput) -> dict[str, Any]:
         rag_engine=rag_engine,
         days=payload.days,
         daily_minutes=payload.daily_minutes,
+        study_days_per_week=payload.study_days_per_week,
         high_yield_catalog=payload.high_yield_catalog,
         priority_subjects=payload.priority_subjects,
         subject_confidence=payload.subject_confidence,
