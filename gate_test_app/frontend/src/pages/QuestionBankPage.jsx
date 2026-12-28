@@ -9,6 +9,9 @@ export default function QuestionBankPage() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
+  const [subjectFilter, setSubjectFilter] = useState("");
+  const [qtypeFilter, setQtypeFilter] = useState("");
+  const [difficultyFilter, setDifficultyFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
   const [validatedFilter, setValidatedFilter] = useState("");
   const [showAnswers, setShowAnswers] = useState({});
@@ -36,12 +39,15 @@ export default function QuestionBankPage() {
   const loadQuestions = useCallback(async () => {
     const params = new URLSearchParams({ page: String(page), limit: "15" });
     if (search.trim()) params.set("search", search.trim());
+    if (subjectFilter) params.set("subject", subjectFilter);
+    if (qtypeFilter) params.set("qtype", qtypeFilter);
+    if (difficultyFilter) params.set("difficulty", difficultyFilter);
     if (sourceFilter) params.set("sourceType", sourceFilter);
     if (validatedFilter) params.set("validated", validatedFilter);
     const res = await apiRequest(`/questions?${params.toString()}`);
     setItems(res.items || []);
     setTotal(res.total || 0);
-  }, [page, search, sourceFilter, validatedFilter]);
+  }, [page, search, subjectFilter, qtypeFilter, difficultyFilter, sourceFilter, validatedFilter]);
 
   useEffect(() => {
     loadQuestions().catch(console.error);
@@ -104,6 +110,48 @@ export default function QuestionBankPage() {
                 className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
               />
             </div>
+            <select
+              value={subjectFilter}
+              onChange={(e) => { setSubjectFilter(e.target.value); setPage(1); }}
+              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
+            >
+              <option value="">All Subjects</option>
+              {[
+                "Engineering Mathematics",
+                "Digital Logic",
+                "Computer Organization and Architecture",
+                "Programming and Data Structures",
+                "Algorithms",
+                "Theory of Computation",
+                "Compiler Design",
+                "Operating System",
+                "Databases",
+                "Computer Networks",
+                "General Aptitude",
+              ].map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+            <select
+              value={qtypeFilter}
+              onChange={(e) => { setQtypeFilter(e.target.value); setPage(1); }}
+              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
+            >
+              <option value="">All Types</option>
+              <option value="MCQ">MCQ</option>
+              <option value="MSQ">MSQ</option>
+              <option value="NAT">NAT</option>
+            </select>
+            <select
+              value={difficultyFilter}
+              onChange={(e) => { setDifficultyFilter(e.target.value); setPage(1); }}
+              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
+            >
+              <option value="">All Difficulties</option>
+              <option value="Easy">Easy</option>
+              <option value="Medium">Medium</option>
+              <option value="Hard">Hard</option>
+            </select>
             <select
               value={sourceFilter}
               onChange={(e) => { setSourceFilter(e.target.value); setPage(1); }}
@@ -287,7 +335,42 @@ export default function QuestionBankPage() {
               </div>
 
               <RichContent html={q.stemHtml} className="text-sm" />
+              {q.codeHtml && <RichContent html={q.codeHtml} isCode />}
+              {q.tablesHtml?.map((tb, ti) => (
+                <RichContent key={ti} html={tb} className="overflow-x-auto" />
+              ))}
               {q.stemImg && <img src={resolveAssetUrl(q.stemImg)} alt="Diagram" className="max-h-56 bg-white p-1.5 rounded border" />}
+
+              {q.qtype !== "NAT" && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  {["A", "B", "C", "D"].map((k) => {
+                    const opt = q.options?.[k];
+                    if (!opt?.html && !opt?.img) return null;
+                    const isRight =
+                      showAnswers[q._id] &&
+                      String(q.answerKey || "")
+                        .split(/[;,]+|\s+OR\s+/i)
+                        .map((x) => x.trim().toUpperCase())
+                        .includes(k);
+                    return (
+                      <div
+                        key={k}
+                        className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 ${
+                          isRight
+                            ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400"
+                            : "border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30"
+                        }`}
+                      >
+                        <span className="font-bold">({k})</span>
+                        <div className="flex-1">
+                          {opt?.html && <RichContent html={opt.html} />}
+                          {opt?.img && <img src={resolveAssetUrl(opt.img)} alt={`Option ${k}`} className="max-h-24 bg-white p-1 rounded mt-1" />}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               {showAnswers[q._id] && (
                 <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-[13.5px] space-y-2">
@@ -309,6 +392,9 @@ export default function QuestionBankPage() {
           >
             Previous Page
           </button>
+          <span className="text-xs text-slate-500 font-medium">
+            Page {page} of {Math.max(1, Math.ceil(total / 15))}
+          </span>
           <button
             disabled={page * 15 >= total}
             onClick={() => setPage((p) => p + 1)}

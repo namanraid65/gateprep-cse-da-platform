@@ -10,6 +10,7 @@ export default function PyqPapersPage() {
   const [yearFilter, setYearFilter] = useState("ALL");
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState("");
+  const [error, setError] = useState("");
 
   useEffect(() => {
     apiRequest("/questions/meta/syllabus")
@@ -22,6 +23,7 @@ export default function PyqPapersPage() {
   const filtered = yearFilter === "ALL" ? papers : papers.filter((p) => String(p.year) === yearFilter);
 
   const startPaper = async (paper) => {
+    setError("");
     setBusyId(paper.paperId);
     try {
       const res = await apiRequest("/tests/start", {
@@ -36,7 +38,7 @@ export default function PyqPapersPage() {
       });
       navigate(`/exam/${res.attemptId}`);
     } catch (err) {
-      alert(err.message);
+      setError(err.message || "Could not start paper");
       setBusyId("");
     }
   };
@@ -68,6 +70,12 @@ export default function PyqPapersPage() {
             </select>
           </label>
         </div>
+
+        {error && (
+          <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+            {error}
+          </div>
+        )}
 
         {loading ? (
           <div className="py-12 text-center text-sm text-slate-500">Loading 30 PYQ papers...</div>

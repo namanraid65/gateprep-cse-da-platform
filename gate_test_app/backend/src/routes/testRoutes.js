@@ -148,6 +148,28 @@ router.get("/", requireAuth, async (req, res, next) => {
   }
 });
 
+// Lightweight server timer & lock status heartbeat (avoids refetching full 65-question HTML payload every 25s)
+router.get("/:id/time", requireAuth, async (req, res, next) => {
+  try {
+    const attempt = await TestAttempt.findById(req.params.id);
+    if (!attempt) return res.status(404).json({ error: "Test attempt not found" });
+    if (attempt.userId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ error: "Access denied" });
+    }
+    const now = new Date();
+    await checkAndEnforceDeadline(attempt, now);
+    const isCompleted = attempt.status !== "IN_PROGRESS";
+    res.json({
+      status: attempt.status,
+      serverNow: now,
+      deadlineAt: attempt.deadlineAt,
+      remainingSeconds: isCompleted ? 0 : Math.max(0, Math.floor((attempt.deadlineAt.getTime() - now.getTime()) / 1000)),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Fetch active exam OR completed result + review payload (answers strictly hidden while IN_PROGRESS)
 router.get("/:id", requireAuth, async (req, res, next) => {
   try {

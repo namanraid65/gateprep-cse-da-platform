@@ -104,9 +104,14 @@ export default function AnalyticsPage() {
             <h2 className="font-bold text-sm mb-4">Full Mock &amp; PYQ Paper Score Comparison</h2>
             <div className="h-60 min-w-0">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={data.mockComparison}>
+                <BarChart data={data.mockComparison} margin={{ top: 5, right: 16, left: 4, bottom: 18 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fontSize: 10 }}
+                    tickFormatter={(v) => (String(v).length > 18 ? `${String(v).slice(0, 17)}…` : v)}
+                    height={36}
+                  />
                   <YAxis tick={{ fontSize: 11 }} />
                   <Tooltip />
                   <Legend />

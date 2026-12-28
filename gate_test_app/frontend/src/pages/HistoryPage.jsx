@@ -7,6 +7,8 @@ import { apiRequest } from "../utils/api";
 export default function HistoryPage() {
   const [attempts, setAttempts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [modeFilter, setModeFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
 
   useEffect(() => {
     apiRequest("/tests")
@@ -15,19 +17,54 @@ export default function HistoryPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const filteredAttempts = attempts.filter((a) => {
+    if (modeFilter && a.mode !== modeFilter) return false;
+    if (statusFilter && a.status !== statusFilter) return false;
+    return true;
+  });
+
   return (
     <AppShell title="Test History">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-        <div className="flex items-center gap-2 mb-4">
-          <History className="w-5 h-5 text-blue-700" />
-          <h2 className="font-bold text-slate-900 dark:text-white">All Examination Attempts ({attempts.length})</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-2">
+            <History className="w-5 h-5 text-blue-700" />
+            <h2 className="font-bold text-slate-900 dark:text-white">
+              All Examination Attempts ({filteredAttempts.length})
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={modeFilter}
+              onChange={(e) => setModeFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold"
+            >
+              <option value="">All Modes</option>
+              <option value="TOPIC">Topic</option>
+              <option value="SUBJECT">Subject</option>
+              <option value="FULL_MOCK">Full Mock</option>
+              <option value="PYQ_PAPER">PYQ Paper</option>
+              <option value="CUSTOM">Custom</option>
+              <option value="ADAPTIVE">Adaptive</option>
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold"
+            >
+              <option value="">All Statuses</option>
+              <option value="SUBMITTED">Submitted</option>
+              <option value="AUTO_SUBMITTED">Auto-Submitted</option>
+              <option value="IN_PROGRESS">In Progress</option>
+            </select>
+          </div>
         </div>
 
         {loading ? (
           <div className="py-12 text-center text-sm text-slate-500">Loading test history...</div>
-        ) : attempts.length === 0 ? (
+        ) : filteredAttempts.length === 0 ? (
           <div className="py-12 text-center text-sm text-slate-500">
-            No examinations started yet. Go to{" "}
+            No matching examinations found. Go to{" "}
             <Link to="/practice" className="text-blue-700 font-semibold hover:underline">Practice Tests</Link> to begin!
           </div>
         ) : (
@@ -45,7 +82,7 @@ export default function HistoryPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {attempts.map((a) => (
+                {filteredAttempts.map((a) => (
                   <tr key={a._id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="py-3 pr-4 font-semibold text-slate-900 dark:text-slate-100">{a.title}</td>
                     <td className="py-3 px-3">{a.mode}</td>

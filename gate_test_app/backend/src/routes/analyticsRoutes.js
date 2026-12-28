@@ -168,12 +168,12 @@ router.get("/overview", requireAuth, async (req, res, next) => {
     });
 
     const weakTopics = [...topicPerformance]
-      .filter((t) => t.incorrect > 0 || t.accuracy < 65)
+      .filter((t) => (t.correct + t.incorrect) > 0 && (t.incorrect > 0 || t.accuracy < 65))
       .sort((a, b) => a.accuracy - b.accuracy || b.incorrect - a.incorrect)
       .slice(0, 6);
 
     const strongTopics = [...topicPerformance]
-      .filter((t) => t.correct > 0)
+      .filter((t) => (t.correct + t.incorrect) > 0 && t.correct > 0)
       .sort((a, b) => b.accuracy - a.accuracy || b.correct - a.correct)
       .slice(0, 6);
 

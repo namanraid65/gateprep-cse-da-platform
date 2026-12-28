@@ -66,8 +66,42 @@ export default function BookmarksPage() {
                 </div>
 
                 <RichContent html={q.stemHtml} className="text-sm" />
-                {q.codeHtml && <RichContent html={q.codeHtml} />}
+                {q.codeHtml && <RichContent html={q.codeHtml} isCode />}
+                {q.tablesHtml?.map((tb, ti) => (
+                  <RichContent key={ti} html={tb} className="overflow-x-auto" />
+                ))}
                 {q.stemImg && <img src={resolveAssetUrl(q.stemImg)} alt="Diagram" className="max-h-64 bg-white p-2 rounded border" />}
+
+                {q.qtype !== "NAT" && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    {["A", "B", "C", "D"].map((k) => {
+                      const opt = q.options?.[k];
+                      if (!opt?.html && !opt?.img) return null;
+                      const isRight =
+                        revealed[q._id] &&
+                        String(q.answerKey || "")
+                          .split(/[;,]+|\s+OR\s+/i)
+                          .map((x) => x.trim().toUpperCase())
+                          .includes(k);
+                      return (
+                        <div
+                          key={k}
+                          className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 ${
+                            isRight
+                              ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400"
+                              : "border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30"
+                          }`}
+                        >
+                          <span className="font-bold">({k})</span>
+                          <div className="flex-1">
+                            {opt?.html && <RichContent html={opt.html} />}
+                            {opt?.img && <img src={resolveAssetUrl(opt.img)} alt={`Option ${k}`} className="max-h-24 bg-white p-1 rounded mt-1" />}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {revealed[q._id] && (
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-[13.5px] space-y-2">

@@ -38,32 +38,37 @@ export function renderRichHtmlWithKatex(rawHtml) {
     return token;
   });
 
-  // Replace display math $$...$$
-  html = html.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => {
-    const cleanExpr = decodeMathEntities(expr).trim();
-    try {
-      return `<div class="my-2 overflow-x-auto">${katex.renderToString(cleanExpr, {
-        displayMode: true,
-        throwOnError: false,
-      })}</div>`;
-    } catch {
-      return `<code>${expr}</code>`;
+  // Single-pass left-to-right alternation so inline expressions like $\$$ are never split as display $$...$$
+  html = html.replace(
+    /(^|[^\\])(?:\$\$([\s\S]+?)\$\$|\$((?:\\.|[^$\\<\n]){1,400}?)\$)/g,
+    (full, prefix, displayExpr, inlineExpr) => {
+      if (displayExpr !== undefined) {
+        // Guard against stray delimiters spanning across HTML block structure
+        if (/<\/?(?:p|div|li|ul|ol|table|tr|td|th|h[1-6]|pre)\b/i.test(displayExpr)) {
+          return full;
+        }
+        const cleanExpr = decodeMathEntities(displayExpr).trim();
+        try {
+          return `${prefix}<div class="my-2 overflow-x-auto">${katex.renderToString(cleanExpr, {
+            displayMode: true,
+            throwOnError: false,
+          })}</div>`;
+        } catch {
+          return `${prefix}<code>${displayExpr}</code>`;
+        }
+      }
+      if (!inlineExpr || /^\s*$/.test(inlineExpr)) return full;
+      const cleanExpr = decodeMathEntities(inlineExpr).trim();
+      try {
+        return `${prefix}${katex.renderToString(cleanExpr, {
+          displayMode: false,
+          throwOnError: false,
+        })}`;
+      } catch {
+        return full;
+      }
     }
-  });
-
-  // Replace inline math $...$ (supports escaped \$ inside expressions like $\$$)
-  html = html.replace(/(^|[^\\])\$((?:\\.|[^$\\<\n]){1,400}?)\$/g, (full, prefix, expr) => {
-    if (/^\s*$/.test(expr)) return full;
-    const cleanExpr = decodeMathEntities(expr).trim();
-    try {
-      return `${prefix}${katex.renderToString(cleanExpr, {
-        displayMode: false,
-        throwOnError: false,
-      })}`;
-    } catch {
-      return full;
-    }
-  });
+  );
 
   // Restore protected code blocks
   if (codePlaceholders.length > 0) {
@@ -73,7 +78,17 @@ export function renderRichHtmlWithKatex(rawHtml) {
   return html;
 }
 
-export default function RichContent({ html, className = "" }) {
-  const rendered = useMemo(() => renderRichHtmlWithKatex(html), [html]);
+export default function RichContent({ html, className = "", isCode = false }) {
+  const rendered = useMemo(() => {
+    if (!html) return "";
+    if (isCode && !/<pre\b/i.test(String(html))) {
+      const esc = String(html)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+      return `<pre><code>${esc}</code></pre>`;
+    }
+    return renderRichHtmlWithKatex(html);
+  }, [html, isCode]);
   return <div className={`gate-content ${className}`} dangerouslySetInnerHTML={{ __html: rendered }} />;
 }

@@ -16,6 +16,8 @@ export default function PracticePage() {
   const [startingId, setStartingId] = useState("");
   const [qCount, setQCount] = useState(15);
   const [durationMins, setDurationMins] = useState(30);
+  const [difficultyFilter, setDifficultyFilter] = useState("");
+  const [qtypeFilter, setQtypeFilter] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -42,6 +44,8 @@ export default function PracticePage() {
           questionCount: qCount,
           durationMinutes: durationMins,
           negativeMarkingEnabled: true,
+          ...(difficultyFilter ? { difficulties: [difficultyFilter] } : {}),
+          ...(qtypeFilter ? { qtypes: [qtypeFilter] } : {}),
           ...payload,
         },
       });
@@ -84,6 +88,32 @@ export default function PracticePage() {
                 {[10, 15, 20, 30, 45, 60, 90].map((m) => (
                   <option key={m} value={m}>{m} mins</option>
                 ))}
+              </select>
+            </label>
+            <label className="text-xs font-semibold flex items-center gap-2">
+              Difficulty:
+              <select
+                value={difficultyFilter}
+                onChange={(e) => setDifficultyFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
+              >
+                <option value="">All Levels</option>
+                <option value="Easy">Easy</option>
+                <option value="Medium">Medium</option>
+                <option value="Hard">Hard</option>
+              </select>
+            </label>
+            <label className="text-xs font-semibold flex items-center gap-2">
+              Type:
+              <select
+                value={qtypeFilter}
+                onChange={(e) => setQtypeFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
+              >
+                <option value="">All Types</option>
+                <option value="MCQ">MCQ</option>
+                <option value="MSQ">MSQ</option>
+                <option value="NAT">NAT</option>
               </select>
             </label>
           </div>

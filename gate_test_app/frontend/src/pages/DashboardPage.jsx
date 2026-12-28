@@ -34,7 +34,7 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [recs, setRecs] = useState([]);
   const [recQuery, setRecQuery] = useState("");
-  const [recLoading, setRecLoading] = useState(false);
+  const [recLoading, setRecLoading] = useState(true);
 
   useEffect(() => {
     apiRequest("/analytics/overview")
@@ -43,7 +43,8 @@ export default function DashboardPage() {
       .finally(() => setLoading(false));
     apiRequest("/ai/recommendations")
       .then((r) => setRecs(r.recommendations || []))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setRecLoading(false));
   }, []);
 
   const handleSemanticSearch = async (e) => {
@@ -262,7 +263,9 @@ export default function DashboardPage() {
             </form>
           </div>
 
-          {recs.length > 0 ? (
+          {recLoading ? (
+            <p className="text-xs text-slate-500">Loading semantic recommendations...</p>
+          ) : recs.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {recs.slice(0, 4).map((r) => (
                 <div key={r.uid} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
@@ -290,49 +293,75 @@ export default function DashboardPage() {
             </Link>
           </div>
           {data?.recentTests?.length ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                    <th className="py-2.5 pr-4">Test Name</th>
-                    <th className="py-2.5 px-3">Mode</th>
-                    <th className="py-2.5 px-3">Score</th>
-                    <th className="py-2.5 px-3">Accuracy</th>
-                    <th className="py-2.5 px-3">Status</th>
-                    <th className="py-2.5 pl-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {data.recentTests.map((t) => (
-                    <tr key={t._id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-3 pr-4 font-semibold text-slate-800 dark:text-slate-200">{t.title}</td>
-                      <td className="py-3 px-3">
-                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-medium">
-                          {t.mode}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 font-bold text-blue-900 dark:text-blue-300">
-                        {t.summary?.marksObtained ?? 0} / {t.summary?.maxMarks ?? 0}
-                      </td>
-                      <td className="py-3 px-3">{t.summary?.accuracy ?? 0}%</td>
-                      <td className="py-3 px-3">
-                        <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
-                          {t.status}
-                        </span>
-                      </td>
-                      <td className="py-3 pl-3 text-right">
-                        <Link
-                          to={`/result/${t._id}`}
-                          className="text-blue-700 dark:text-blue-400 font-semibold hover:underline"
-                        >
-                          Review Solutions →
-                        </Link>
-                      </td>
+            <>
+              {/* Mobile Cards */}
+              <div className="space-y-3 md:hidden">
+                {data.recentTests.map((t) => (
+                  <div key={t._id} className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">{t.title}</span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0">
+                        {t.status}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium">{t.mode}</span>
+                      <span className="font-bold text-blue-900 dark:text-blue-300">
+                        {t.summary?.marksObtained ?? 0} / {t.summary?.maxMarks ?? 0} ({t.summary?.accuracy ?? 0}%)
+                      </span>
+                      <Link to={`/result/${t._id}`} className="text-blue-700 dark:text-blue-400 font-semibold hover:underline">
+                        Review →
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                      <th className="py-2.5 pr-4">Test Name</th>
+                      <th className="py-2.5 px-3">Mode</th>
+                      <th className="py-2.5 px-3">Score</th>
+                      <th className="py-2.5 px-3">Accuracy</th>
+                      <th className="py-2.5 px-3">Status</th>
+                      <th className="py-2.5 pl-3 text-right">Action</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {data.recentTests.map((t) => (
+                      <tr key={t._id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="py-3 pr-4 font-semibold text-slate-800 dark:text-slate-200">{t.title}</td>
+                        <td className="py-3 px-3">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-medium">
+                            {t.mode}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 font-bold text-blue-900 dark:text-blue-300">
+                          {t.summary?.marksObtained ?? 0} / {t.summary?.maxMarks ?? 0}
+                        </td>
+                        <td className="py-3 px-3">{t.summary?.accuracy ?? 0}%</td>
+                        <td className="py-3 px-3">
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
+                            {t.status}
+                          </span>
+                        </td>
+                        <td className="py-3 pl-3 text-right">
+                          <Link
+                            to={`/result/${t._id}`}
+                            className="text-blue-700 dark:text-blue-400 font-semibold hover:underline"
+                          >
+                            Review Solutions →
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           ) : (
             <p className="text-xs text-slate-500">You have not completed any tests yet.</p>
           )}

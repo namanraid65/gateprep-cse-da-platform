@@ -41,8 +41,8 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-100 via-blue-50 to-slate-100 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 p-4">
-      <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-7">
-        <div className="flex items-center gap-3 mb-6">
+      <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-6">
+        <div className="flex items-center gap-3 mb-4">
           <div className="w-11 h-11 rounded-xl bg-blue-900 text-white flex items-center justify-center">
             <GraduationCap className="w-6 h-6" />
           </div>

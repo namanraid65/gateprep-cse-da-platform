@@ -8,7 +8,7 @@ import { User } from "../models/User.js";
 import { Question } from "../models/Question.js";
 import { TestAttempt } from "../models/TestAttempt.js";
 import { parseNatRanges } from "../services/gradingService.js";
-import { computeNegativeMarks, mapQuestionsToAttemptItems } from "../services/testGeneratorService.js";
+import { computeNegativeMarks, generateFullMockQuestions, mapQuestionsToAttemptItems } from "../services/testGeneratorService.js";
 import { finalizeAttempt } from "../services/timerService.js";
 import { CURATED_QUESTIONS } from "./curatedDaAndLinearAlgebra.js";
 
@@ -160,8 +160,11 @@ export async function ensureSeeded() {
     });
 
     // Helper to create & accurately grade historical demo attempts
-    const createDemoAttempt = async ({ title, mode, stream, filter, count, daysAgo, targetRate }) => {
-      const qs = await Question.find({ isValidated: true, ...filter }).limit(count).lean();
+    const createDemoAttempt = async ({ title, mode, stream, filter, count, daysAgo, targetRate, durationMins = 60 }) => {
+      const qs =
+        mode === "FULL_MOCK"
+          ? await generateFullMockQuestions({ stream })
+          : await Question.find({ isValidated: true, ...filter }).limit(count).lean();
       if (!qs.length) return;
       const items = mapQuestionsToAttemptItems(qs, true);
       items.forEach((it, idx) => {
@@ -188,14 +191,14 @@ export async function ensureSeeded() {
       });
 
       const started = new Date(Date.now() - daysAgo * 86400000 - 40 * 60000);
-      const deadline = new Date(started.getTime() + 60 * 60000);
+      const deadline = new Date(started.getTime() + durationMins * 60000);
       const att = await TestAttempt.create({
         userId: demo._id,
         title,
         mode,
         stream,
         config: {
-          durationMinutes: 60,
+          durationMinutes: durationMins,
           totalMarks: items.reduce((a, b) => a + b.marks, 0),
           questionCount: items.length,
           negativeMarkingEnabled: true,
@@ -244,6 +247,7 @@ export async function ensureSeeded() {
       count: 65,
       daysAgo: 1,
       targetRate: 0.78,
+      durationMins: 180,
     });
     console.log("[Seed] Created demo user (demo@gateprep.in / GatePrep@2027) with 4 graded tests.");
   }

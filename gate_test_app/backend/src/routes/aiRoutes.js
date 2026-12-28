@@ -243,10 +243,19 @@ router.post("/tutor/ask", requireAuth, async (req, res, next) => {
 
 router.get("/tutor/history", requireAuth, async (req, res, next) => {
   try {
-    const history = await AiInteraction.find({ userId: req.user._id })
+    const rawHistory = await AiInteraction.find({ userId: req.user._id })
       .sort({ createdAt: -1 })
-      .limit(20)
+      .limit(50)
       .lean();
+    const seen = new Set();
+    const history = [];
+    for (const h of rawHistory) {
+      const key = `${(h.prompt || "").trim().toLowerCase()}::${(h.subject || "").toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      history.push(h);
+      if (history.length >= 20) break;
+    }
     res.json({ history });
   } catch (err) {
     next(err);

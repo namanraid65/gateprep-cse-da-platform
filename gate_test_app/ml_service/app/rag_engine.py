@@ -181,9 +181,16 @@ STUDY_NOTES = [
 def _strip_html(html_text: str) -> str:
     if not html_text:
         return ""
+    # Preserve alt text on math/diagram images before removing HTML tags
+    txt = re.sub(
+        r'<img\b[^>]*alt=["\']([^"\']*)["\'][^>]*>',
+        lambda m: f" {m.group(1)} " if m.group(1) and m.group(1) != "formula" else " [formula] ",
+        str(html_text),
+        flags=re.I,
+    )
+    txt = re.sub(r"<img\b[^>]*>", " [expr] ", txt, flags=re.I)
     txt = (
-        str(html_text)
-        .replace("&amp;", "&")
+        txt.replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", '"')
@@ -192,6 +199,22 @@ def _strip_html(html_text: str) -> str:
     )
     txt = re.sub(r"<[^>]+>", " ", txt)
     return re.sub(r"\s+", " ", txt).strip()
+
+
+def _smart_truncate(text: str, limit: int) -> str:
+    if not text or len(text) <= limit:
+        return text
+    cut = text[:limit]
+    # Avoid cutting inside an open LaTeX $...$ span or \command
+    if cut.count("$") % 2 != 0:
+        last_dollar = cut.rfind("$")
+        if last_dollar > limit // 2:
+            cut = cut[:last_dollar]
+    cut = re.sub(r"\\[a-zA-Z]*$", "", cut).rstrip()
+    space_idx = cut.rfind(" ")
+    if space_idx > limit // 2:
+        cut = cut[:space_idx]
+    return cut.strip() + "..."
 
 
 def load_questions_corpus(questions_json: Path | None = None) -> list[dict[str, Any]]:
@@ -278,8 +301,8 @@ def build_rag_index(questions_json: Path | None = None, force_tfidf: bool = Fals
         texts.append(f"{note['subject']} | {note['topic']} | {note['subtopic']}: {note['text']}")
 
     for q in corpus_docs:
-        snippet = q["stem_text"][:500]
-        exp_snippet = q["explanation_text"][:450]
+        snippet = _smart_truncate(q["stem_text"], 520)
+        exp_snippet = _smart_truncate(q["explanation_text"], 620)
         rec = {
             "uid": q["uid"],
             "kind": "question",
@@ -477,9 +500,9 @@ class GateRagEngine:
                 yr = f"GATE {q['year']}" if q.get("year") else "PYQ"
                 lines.append(
                     f"**Reference {idx} (`{q['uid']}` · {yr} · {q['topic']} / {q['subtopic']}):**\n"
-                    f"- *Problem:* {q['stem_text'][:280]}{'...' if len(q['stem_text']) > 280 else ''}\n"
+                    f"- *Problem:* {_smart_truncate(q['stem_text'], 280)}\n"
                     f"- *Official Answer:* `{q.get('answer_key', 'N/A')}`\n"
-                    f"- *Key Explanation:* {q['explanation_text'][:360]}{'...' if len(q['explanation_text']) > 360 else ''}\n"
+                    f"- *Key Explanation:* {_smart_truncate(q['explanation_text'], 380)}\n"
                 )
             sec += 1
         else:

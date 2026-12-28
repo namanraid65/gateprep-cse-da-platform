@@ -79,6 +79,7 @@ export default function ExamCbtPage() {
   const autoSubmitTriggeredRef = useRef(false);
   const lastViolationAtRef = useRef(0);
   const wasFullscreenRef = useRef(!!document.fullscreenElement);
+  const fsTransitionUntilRef = useRef(0);
 
   const syncLocalDraftFromItem = (item) => {
     if (!item) return;
@@ -147,12 +148,12 @@ export default function ExamCbtPage() {
 
     const serverSync = setInterval(async () => {
       try {
-        const res = await apiRequest(`/tests/${attemptId}`);
-        if (res.attempt.status !== "IN_PROGRESS") {
+        const res = await apiRequest(`/tests/${attemptId}/time`);
+        if (res.status !== "IN_PROGRESS") {
           navigate(`/result/${attemptId}`, { replace: true });
         } else {
-          skewMsRef.current = new Date(res.attempt.serverNow).getTime() - Date.now();
-          deadlineMsRef.current = new Date(res.attempt.deadlineAt).getTime();
+          skewMsRef.current = new Date(res.serverNow).getTime() - Date.now();
+          deadlineMsRef.current = new Date(res.deadlineAt).getTime();
         }
       } catch {
         // Ignore transient sync hiccup
@@ -165,18 +166,25 @@ export default function ExamCbtPage() {
     };
   }, [attempt, attemptId, handleSubmitExam, navigate]);
 
-  // Enter native browser fullscreen safely on user interaction
-  const enterFullscreen = useCallback(async () => {
+  // Enter native browser fullscreen safely without ever blocking exam controls if Fullscreen API is unavailable/declined
+  const enterFullscreen = useCallback((skipFullscreenRequest = false) => {
+    setProctorGateAccepted(true);
+    if (skipFullscreenRequest) return;
+    fsTransitionUntilRef.current = Date.now() + 1500;
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
-        wasFullscreenRef.current = true;
-        setIsFullscreen(true);
+        Promise.resolve(document.documentElement.requestFullscreen())
+          .then(() => {
+            wasFullscreenRef.current = true;
+            setIsFullscreen(true);
+          })
+          .catch(() => {
+            setNotice("Fullscreen unavailable in this browser view — proctored window monitoring remains active.");
+          });
       }
     } catch {
-      // Browser may block fullscreen outside direct gesture
+      setNotice("Fullscreen unavailable in this browser view — proctored window monitoring remains active.");
     }
-    setProctorGateAccepted(true);
   }, []);
 
   // Anti-cheat proctoring: detect tab switches, window focus loss, fullscreen exits, and copy shortcuts
@@ -233,6 +241,7 @@ export default function ExamCbtPage() {
 
     const onWindowBlur = () => {
       setTimeout(() => {
+        if (Date.now() < fsTransitionUntilRef.current) return;
         if (!autoSubmitTriggeredRef.current && (document.hidden || !document.hasFocus())) {
           reportViolation("WINDOW_BLUR", "Moved focus to another window or application");
         }
@@ -450,12 +459,12 @@ export default function ExamCbtPage() {
   return (
     <div className="h-screen flex flex-col bg-slate-100 dark:bg-slate-950 select-none">
       {/* Top GATE Header */}
-      <header className="bg-blue-950 text-white px-4 py-2.5 flex items-center justify-between gap-4 border-b border-blue-900 shrink-0">
-        <div className="min-w-0">
-          <div className="text-xs font-semibold text-blue-300 uppercase tracking-wider">
+      <header className="bg-blue-950 text-white px-3 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between gap-2 sm:gap-4 border-b border-blue-900 shrink-0">
+        <div className="min-w-0 flex-1">
+          <div className="hidden sm:block text-xs font-semibold text-blue-300 uppercase tracking-wider">
             GATEPrep CSE CBT · IIT Pattern
           </div>
-          <div className="font-bold text-sm sm:text-base truncate">{attempt?.title}</div>
+          <div className="font-bold text-xs sm:text-base line-clamp-1">{attempt?.title}</div>
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
@@ -625,7 +634,7 @@ export default function ExamCbtPage() {
           {/* Scrollable Question Statement + Inputs */}
           <div className="flex-1 overflow-y-auto p-5 sm:p-7 space-y-5 select-text">
             <RichContent html={q?.stemHtml} className="text-[15px] text-slate-900 dark:text-slate-100" />
-            {q?.codeHtml && <RichContent html={q.codeHtml} />}
+            {q?.codeHtml && <RichContent html={q.codeHtml} isCode />}
             {q?.tablesHtml?.map((tb, ti) => (
               <RichContent key={ti} html={tb} className="overflow-x-auto" />
             ))}
@@ -829,6 +838,7 @@ export default function ExamCbtPage() {
               </div>
             </div>
             <div className="flex md:hidden gap-1">
+              <button type="button" onClick={() => { setPaletteOpen(false); setCalcOpen(true); }} className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold">Calc</button>
               <button type="button" onClick={() => setQpModalOpen(true)} className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold">QP</button>
               <button type="button" onClick={() => setInstModalOpen(true)} className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold">Info</button>
             </div>
@@ -951,11 +961,18 @@ export default function ExamCbtPage() {
               <li><strong>{maxStrikes} strikes</strong> will automatically submit and lock your test immediately.</li>
               <li>Right-click, copying, and developer tools shortcuts are disabled.</li>
             </ul>
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex flex-col sm:flex-row items-center justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={enterFullscreen}
-                className="w-full py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
+                onClick={() => enterFullscreen(true)}
+                className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold transition"
+              >
+                Proctored Window Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => enterFullscreen(false)}
+                className="w-full sm:flex-1 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
               >
                 <Maximize2 className="w-4 h-4" /> Enter Fullscreen &amp; Start Exam
               </button>

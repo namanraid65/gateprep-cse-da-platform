@@ -29,7 +29,7 @@ export default function ResultReviewPage() {
   const { attemptId } = useParams();
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState("ALL");
-  const [visibleCount, setVisibleCount] = useState(15);
+  const [visibleCount, setVisibleCount] = useState(8);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -109,7 +109,7 @@ export default function ResultReviewPage() {
             { k: "Correct", v: sm.correctCount, cls: "text-emerald-600" },
             { k: "Incorrect", v: sm.incorrectCount, cls: "text-rose-600" },
             { k: "Unattempted", v: sm.unattemptedCount, cls: "text-slate-600 dark:text-slate-300" },
-            { k: "Negative Marks", v: `-${sm.negativeMarksDeducted}`, cls: "text-rose-600" },
+            { k: "Negative Marks", v: sm.negativeMarksDeducted > 0 ? `-${sm.negativeMarksDeducted}` : "0", cls: "text-rose-600" },
           ].map((c) => (
             <div key={c.k} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
               <div className="text-[11px] font-semibold text-slate-500 uppercase">{c.k}</div>
@@ -199,7 +199,7 @@ export default function ResultReviewPage() {
                 <button
                   key={f.id}
                   type="button"
-                  onClick={() => { setFilter(f.id); setVisibleCount(15); }}
+                  onClick={() => { setFilter(f.id); setVisibleCount(8); }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                     filter === f.id
                       ? "bg-blue-900 text-white"
@@ -252,7 +252,7 @@ export default function ResultReviewPage() {
                   </div>
 
                   <RichContent html={q?.stemHtml} className="text-sm" />
-                  {q?.codeHtml && <RichContent html={q.codeHtml} />}
+                  {q?.codeHtml && <RichContent html={q.codeHtml} isCode />}
                   {q?.tablesHtml?.map((tb, ti) => (
                     <RichContent key={ti} html={tb} />
                   ))}
@@ -315,10 +315,10 @@ export default function ResultReviewPage() {
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => setVisibleCount((c) => c + 15)}
+                onClick={() => setVisibleCount((c) => c + 10)}
                 className="px-4 py-2 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold"
               >
-                Show Next {Math.min(15, filteredItems.length - visibleCount)} Solutions ({visibleCount} / {filteredItems.length})
+                Show Next {Math.min(10, filteredItems.length - visibleCount)} Solutions ({visibleCount} / {filteredItems.length})
               </button>
               <button
                 type="button"

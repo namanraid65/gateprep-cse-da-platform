@@ -233,7 +233,7 @@ export default function CustomTestPage() {
           )}
 
           {/* Difficulty, Qtypes, Source, Marking */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 pt-2">
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Difficulty</label>
               <div className="flex gap-2">
@@ -271,6 +271,30 @@ export default function CustomTestPage() {
             </div>
 
             <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Question Source</label>
+              <div className="flex gap-1.5">
+                {[
+                  { id: "PYQ", label: "PYQ" },
+                  { id: "MANUAL_VERIFIED", label: "Manual" },
+                  { id: "AI_GENERATED", label: "AI Valid" },
+                ].map((src) => (
+                  <button
+                    key={src.id}
+                    type="button"
+                    onClick={() => toggleVal(sourceTypes, setSourceTypes, src.id)}
+                    className={`flex-1 py-1.5 rounded-lg text-xs font-semibold border ${
+                      sourceTypes.includes(src.id)
+                        ? "bg-slate-900 dark:bg-blue-600 text-white border-transparent"
+                        : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700"
+                    }`}
+                  >
+                    {src.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Negative Marking</label>
               <button
                 type="button"
@@ -281,7 +305,7 @@ export default function CustomTestPage() {
                     : "bg-slate-100 dark:bg-slate-800 text-slate-600 border-slate-300"
                 }`}
               >
-                {negativeMarkingEnabled ? "Official GATE Negative Marking (-1/3, -2/3)" : "Practice Mode (No Negative Marking)"}
+                {negativeMarkingEnabled ? "Official (-1/3, -2/3)" : "Practice (No Neg)"}
               </button>
             </div>
           </div>

@@ -248,9 +248,9 @@ export default function AdaptiveTestPage() {
                   onChange={(e) => setTargetProb(Number(e.target.value))}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
                 >
-                  <option value={0.48}>Hard Stretch (~48% P(correct))</option>
-                  <option value={0.58}>Optimal ZPD (~58% P(correct))</option>
-                  <option value={0.70}>Confidence Builder (~70% P(correct))</option>
+                  <option value={0.48}>Hard Stretch (~48% P)</option>
+                  <option value={0.58}>Optimal ZPD (~58% P)</option>
+                  <option value={0.70}>Confidence (~70% P)</option>
                 </select>
               </div>
             </div>

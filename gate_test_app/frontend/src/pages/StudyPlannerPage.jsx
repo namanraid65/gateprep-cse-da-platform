@@ -15,7 +15,11 @@ export default function StudyPlannerPage() {
 
   useEffect(() => {
     apiRequest("/ai/study-plan")
-      .then((res) => setPlan(res.plan))
+      .then((res) => {
+        setPlan(res.plan);
+        if (res.plan?.durationDays) setDays(res.plan.durationDays);
+        if (res.plan?.dailyMinutes) setDailyMinutes(res.plan.dailyMinutes);
+      })
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
@@ -165,7 +169,9 @@ export default function StudyPlannerPage() {
                       key={i}
                       className="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-semibold"
                     >
-                      {w.topic} ({w.subject}) · <span className="text-rose-700 dark:text-rose-400">{Math.round(w.accuracy)}%</span>
+                      {w.topic}
+                      {w.subject && w.subject !== w.topic ? ` (${w.subject})` : ""} ·{" "}
+                      <span className="text-rose-700 dark:text-rose-400">{Math.round(w.accuracy)}%</span>
                     </span>
                   ))}
                 </div>

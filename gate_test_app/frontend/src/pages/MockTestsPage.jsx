@@ -158,7 +158,7 @@ export default function MockTestsPage() {
                       <td className="py-2 px-3">{r.m1}</td>
                       <td className="py-2 px-3">{r.m2}</td>
                       <td className="py-2 px-3 font-semibold">{r.totalQs}</td>
-                      <td className="py-2 pl-3 text-right font-bold text-blue-800 dark:text-blue-300">{r.marks}%</td>
+                      <td className="py-2 pl-3 text-right font-bold text-blue-800 dark:text-blue-300">{r.marks}M ({r.marks}%)</td>
                     </tr>
                   ))}
                 </tbody>
