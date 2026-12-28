@@ -384,8 +384,61 @@ export async function askAiTutor({ question, subject = null, topic = null, topK 
   }
 }
 
+async function buildFiveYearSubtopicCatalog(stream = "CS") {
+  const config = await getActiveSyllabusConfig(stream);
+  const inSyllabusClauses = getInSyllabusMongoConditions(config);
+  const rawPyqs = await Question.find({
+    sourceType: "PYQ",
+    isValidated: true,
+    streams: stream,
+    paperId: { $ne: "" },
+    year: { $ne: null },
+    ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
+  })
+    .select("paperId year subject topic subtopic marks")
+    .lean();
+
+  if (!rawPyqs.length) return [];
+
+  const maxYear = Math.max(...rawPyqs.map((q) => q.year));
+  const recent = rawPyqs.filter((q) => q.year >= maxYear - 4);
+  const paperIds = new Set(recent.map((q) => q.paperId));
+  const paperCount = Math.max(1, paperIds.size);
+
+  const agg = new Map();
+  for (const q of recent) {
+    const key = `${q.subject}::${q.subtopic || q.topic}`;
+    if (!agg.has(key)) {
+      agg.set(key, {
+        subject: q.subject,
+        topic: q.subtopic || q.topic,
+        subtopic: q.subtopic || q.topic,
+        papers: new Set(),
+        marks: 0,
+      });
+    }
+    const cur = agg.get(key);
+    cur.papers.add(q.paperId);
+    cur.marks += q.marks || 0;
+  }
+
+  return [...agg.values()]
+    .map((d) => ({
+      subject: d.subject,
+      topic: d.topic,
+      subtopic: d.subtopic,
+      avg_marks: Number((d.marks / paperCount).toFixed(2)),
+      appearance_pct: Number(((d.papers.size / paperCount) * 100).toFixed(1)),
+    }))
+    .sort((a, b) => b.avg_marks * b.appearance_pct - a.avg_marks * a.appearance_pct)
+    .slice(0, 30);
+}
+
 export async function generateStudyPlanFromMl({ userId, days = 14, dailyMinutes = 90 }) {
-  const profile = await buildStudentMlProfile(userId);
+  const [profile, highYieldCatalog] = await Promise.all([
+    buildStudentMlProfile(userId),
+    buildFiveYearSubtopicCatalog("CS").catch(() => []),
+  ]);
   try {
     const res = await callMlService(
       "/study-plan",
@@ -394,20 +447,57 @@ export async function generateStudyPlanFromMl({ userId, days = 14, dailyMinutes 
         topic_performance: profile.topic_performance,
         days,
         daily_minutes: dailyMinutes,
+        high_yield_catalog: highYieldCatalog,
       },
       10000
     );
     return { ...res, fallback: false };
   } catch {
-    const defaults = [
-      { subject: "Engineering Mathematics", topic: "Discrete Mathematics", accuracy: 55 },
-      { subject: "Algorithms", topic: "Dynamic Programming", accuracy: 56 },
-      { subject: "Operating System", topic: "Process Synchronization", accuracy: 54 },
-      { subject: "Databases", topic: "Normalization", accuracy: 60 },
+    const fallbackDefaults = [
+      { subject: "General Aptitude", topic: "Quantitative Aptitude", accuracy: 55, avg_marks: 5.38, appearance_pct: 100 },
+      { subject: "Compiler Design", topic: "Lexical analysis, parsing, syntax-directed translation", accuracy: 50, avg_marks: 4.12, appearance_pct: 100 },
+      { subject: "Algorithms", topic: "Graph traversals, minimum spanning trees, shortest paths", accuracy: 52, avg_marks: 4.0, appearance_pct: 100 },
+      { subject: "Operating System", topic: "Memory management and virtual memory", accuracy: 52, avg_marks: 3.25, appearance_pct: 100 },
+      { subject: "Computer Organization and Architecture", topic: "Memory interfacing and hierarchy: performance, cache memory mapping", accuracy: 50, avg_marks: 3.5, appearance_pct: 87.5 },
+      { subject: "Programming and Data Structures", topic: "Trees, binary search trees, binary heaps", accuracy: 55, avg_marks: 3.38, appearance_pct: 100 },
     ];
-    const weakTopics = (profile.topic_performance.length ? profile.topic_performance : defaults)
-      .sort((a, b) => a.accuracy - b.accuracy)
-      .slice(0, 5);
+    const catalog = highYieldCatalog.length ? highYieldCatalog : fallbackDefaults;
+    const weightMap = new Map(catalog.map((c) => [c.topic.toLowerCase(), c]));
+    const weakOnly = (profile.topic_performance || [])
+      .filter((t) => t.accuracy < 75 || (t.incorrect || 0) >= 2)
+      .map((t) => {
+        const w = weightMap.get((t.topic || "").toLowerCase());
+        const avgM = w?.avg_marks || 1.8;
+        const appPct = w?.appearance_pct || 70;
+        const potential = Number((avgM * (appPct / 100) * Math.max(0.25, 1 - t.accuracy / 100)).toFixed(2));
+        return { ...t, avg_marks: avgM, appearance_pct: appPct, potential_gain: potential };
+      });
+    const seen = new Set(weakOnly.map((w) => (w.topic || "").toLowerCase()));
+    const strong = new Set(
+      (profile.topic_performance || [])
+        .filter((t) => t.accuracy >= 75 && (t.incorrect || 0) < 2)
+        .map((t) => (t.topic || "").toLowerCase())
+    );
+    for (const c of catalog) {
+      if (weakOnly.length >= 8) break;
+      const k = c.topic.toLowerCase();
+      if (!seen.has(k) && !strong.has(k)) {
+        const acc = c.accuracy ?? 54;
+        const potential = Number(((c.avg_marks || 2.5) * ((c.appearance_pct || 85) / 100) * (1 - acc / 100)).toFixed(2));
+        weakOnly.push({
+          subject: c.subject,
+          topic: c.topic,
+          accuracy: acc,
+          avg_marks: c.avg_marks || 2.5,
+          appearance_pct: c.appearance_pct || 85,
+          potential_gain: potential,
+        });
+        seen.add(k);
+      }
+    }
+    const weakTopics = weakOnly
+      .sort((a, b) => (b.potential_gain || 0) - (a.potential_gain || 0))
+      .slice(0, 8);
     const today = new Date();
     const tasks = [];
     for (let d = 1; d <= days; d++) {
@@ -420,14 +510,26 @@ export async function generateStudyPlanFromMl({ userId, days = 14, dailyMinutes 
         subject: t.subject,
         topic: t.topic,
         current_accuracy: t.accuracy,
+        avg_marks: t.avg_marks || 0,
+        appearance_pct: t.appearance_pct || 0,
+        potential_gain: t.potential_gain || 0,
         activity_type: d % 7 === 0 ? "MOCK_CHECKPOINT" : d % 2 === 1 ? "CONCEPT_REVIEW" : "TIMED_DRILL",
-        title: `${t.topic}: ${d % 7 === 0 ? "Weekly Mixed Checkpoint" : "Focused GATE PYQ Practice"}`,
+        title: `${t.topic}: ${d % 7 === 0 ? "Max-Marks Mock & Mistake Audit" : "High-ROI GATE PYQ Practice"}`,
         target_difficulty: d <= 4 ? "Easy" : d <= 10 ? "Medium" : "Hard",
         estimated_minutes: Math.min(60, dailyMinutes),
         recommended_questions: [],
         completed: false,
       });
     }
-    return { duration_days: days, daily_minutes: dailyMinutes, weak_topics: weakTopics, total_tasks: tasks.length, tasks, fallback: true };
+    return {
+      duration_days: days,
+      daily_minutes: dailyMinutes,
+      weak_topics: weakTopics,
+      estimated_marks_coverage: Number(weakTopics.reduce((a, w) => a + (w.avg_marks || 0), 0).toFixed(1)),
+      expected_score_boost: Number(weakTopics.reduce((a, w) => a + (w.potential_gain || 0), 0).toFixed(1)),
+      total_tasks: tasks.length,
+      tasks,
+      fallback: true,
+    };
   }
 }

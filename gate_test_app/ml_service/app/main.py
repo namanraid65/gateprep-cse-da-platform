@@ -59,6 +59,7 @@ class StudyPlanInput(BaseModel):
     topic_performance: list[dict[str, Any]] = Field(default_factory=list)
     days: int = Field(14, ge=7, le=30)
     daily_minutes: int = Field(90, ge=20, le=360)
+    high_yield_catalog: list[dict[str, Any]] = Field(default_factory=list)
 
 
 @app.get("/health")
@@ -132,4 +133,5 @@ def create_study_plan(payload: StudyPlanInput) -> dict[str, Any]:
         rag_engine=rag_engine,
         days=payload.days,
         daily_minutes=payload.daily_minutes,
+        high_yield_catalog=payload.high_yield_catalog,
     )

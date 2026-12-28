@@ -290,9 +290,11 @@ router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
 
     const plan = await StudyPlan.create({
       userId: req.user._id,
-      title: `${days}-Day Adaptive Spaced-Repetition Plan (${dailyMinutes}m/day)`,
+      title: `${days}-Day Max-Marks GATE Study Plan (${dailyMinutes}m/day)`,
       durationDays: generated.duration_days,
       dailyMinutes: generated.daily_minutes,
+      estimatedMarksCoverage: generated.estimated_marks_coverage || 0,
+      expectedScoreBoost: generated.expected_score_boost || 0,
       weakTopics: generated.weak_topics || [],
       tasks: (generated.tasks || []).map((t) => ({
         taskId: t.task_id,
@@ -301,6 +303,9 @@ router.post("/study-plan/generate", requireAuth, async (req, res, next) => {
         subject: t.subject,
         topic: t.topic,
         currentAccuracy: t.current_accuracy,
+        avgMarks: t.avg_marks || 0,
+        appearancePct: t.appearance_pct || 0,
+        potentialGain: t.potential_gain || 0,
         activityType: t.activity_type,
         title: t.title,
         targetDifficulty: t.target_difficulty,

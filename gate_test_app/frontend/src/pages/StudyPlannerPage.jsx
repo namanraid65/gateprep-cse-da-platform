@@ -84,10 +84,10 @@ export default function StudyPlannerPage() {
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-wrap items-end justify-between gap-4">
           <div className="space-y-1 max-w-xl">
             <h2 className="font-bold text-base flex items-center gap-2">
-              <CalendarCheck2 className="w-5 h-5 text-blue-700" /> Adaptive Study Schedule Generator
+              <CalendarCheck2 className="w-5 h-5 text-blue-700" /> Max-Marks GATE Study Schedule Generator
             </h2>
             <p className="text-xs text-slate-500">
-              Identifies your weakest GATE CSE topics and schedules spaced-repetition reviews (Concept Review → Day +2 Timed Drill → Day +6 Hard Synthesis).
+              Ranks weak &amp; untouched subtopics by <strong>Expected Recoverable Marks</strong> (5-Year Avg Marks × Paper Appearance % × Accuracy Gap) using spaced repetition (Concept Review → Day +2 → Day +6) so every hour targets maximum GATE score.
             </p>
           </div>
           <div className="flex flex-wrap items-end gap-3 text-xs">
@@ -144,7 +144,7 @@ export default function StudyPlannerPage() {
           </div>
         ) : (
           <>
-            {/* Progress & Weak Topics */}
+            {/* Progress, Max-Marks Impact & Weak Topics */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
                 <div className="flex items-center justify-between">
@@ -157,21 +157,42 @@ export default function StudyPlannerPage() {
                   <div className="h-full bg-emerald-600 transition-all" style={{ width: `${progressPct}%` }} />
                 </div>
                 <div className="text-xs text-slate-500">{plan.title}</div>
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-2 text-xs">
+                  <div className="p-2 rounded-lg bg-blue-50 dark:bg-blue-950/40">
+                    <div className="text-[10px] text-slate-500 font-semibold">5Y Weightage Targeted</div>
+                    <div className="font-bold text-blue-800 dark:text-blue-300">
+                      ~{Number(plan.estimatedMarksCoverage || (plan.weakTopics || []).reduce((a, w) => a + (w.avg_marks || 0), 0)).toFixed(1)} Marks
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40">
+                    <div className="text-[10px] text-slate-500 font-semibold">Est. Recoverable Gain</div>
+                    <div className="font-bold text-emerald-700 dark:text-emerald-400">
+                      +{Number(plan.expectedScoreBoost || (plan.weakTopics || []).reduce((a, w) => a + (w.potential_gain || 0), 0)).toFixed(1)} Marks
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2.5">
                 <div className="font-bold text-xs uppercase text-slate-500 flex items-center gap-1.5">
-                  <Flame className="w-4 h-4 text-amber-500" /> Prioritized Weak Topics in This Schedule
+                  <Flame className="w-4 h-4 text-amber-500" /> Top Score-ROI Subtopics Prioritized for Maximum Marks
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {(plan.weakTopics || []).map((w, i) => (
                     <span
                       key={i}
-                      className="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-semibold"
+                      className="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-semibold flex items-center gap-1.5 flex-wrap"
                     >
-                      {w.topic}
-                      {w.subject && w.subject !== w.topic ? ` (${w.subject})` : ""} ·{" "}
-                      <span className="text-rose-700 dark:text-rose-400">{Math.round(w.accuracy)}%</span>
+                      <span>
+                        {w.topic}
+                        {w.subject && w.subject !== w.topic ? ` (${w.subject})` : ""}
+                      </span>
+                      <span className="text-rose-700 dark:text-rose-400">· {Math.round(w.accuracy)}% acc</span>
+                      {w.avg_marks > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
+                          ~{w.avg_marks}M ({w.appearance_pct || 100}% 5Y)
+                        </span>
+                      )}
                     </span>
                   ))}
                 </div>
@@ -213,6 +234,11 @@ export default function StudyPlannerPage() {
                         <span className="text-slate-500">
                           {task.targetDifficulty} · {task.estimatedMinutes} mins
                         </span>
+                        {task.avgMarks > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-bold">
+                            Weight: ~{task.avgMarks}M ({task.appearancePct || 100}% 5Y){task.potentialGain > 0 ? ` · +${task.potentialGain}M gain` : ""}
+                          </span>
+                        )}
                       </div>
                       <div className={`font-bold text-sm ${task.completed ? "line-through text-slate-500" : ""}`}>
                         {task.title}
