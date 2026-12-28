@@ -4,6 +4,7 @@ const attemptItemSchema = new mongoose.Schema(
   {
     order: { type: Number, required: true },
     questionId: { type: mongoose.Schema.Types.ObjectId, ref: "Question", required: true },
+    questionVersion: { type: Number, default: 1 },
     sectionName: { type: String, default: "Technical" },
     subject: { type: String, required: true },
     topic: { type: String, required: true },
@@ -25,6 +26,7 @@ const attemptItemSchema = new mongoose.Schema(
     natAnswer: { type: String, default: "" },
     timeSpentSeconds: { type: Number, default: 0 },
     lastUpdatedAt: { type: Date, default: null },
+    clientSeq: { type: Number, default: 0 },
     checked: { type: Boolean, default: false },
     checkResult: {
       isCorrect: { type: Boolean },
@@ -73,7 +75,8 @@ const testAttemptSchema = new mongoose.Schema(
       totalMarks: { type: Number, required: true },
       questionCount: { type: Number, required: true },
       negativeMarkingEnabled: { type: Boolean, default: true },
-      natTolerance: { type: Number, default: 0.01 },
+      natTolerance: { type: Number, default: 0.005 },
+      natToleranceExplicit: { type: Boolean, default: false },
       subjects: { type: [String], default: [] },
       topics: { type: [String], default: [] },
       subtopics: { type: [String], default: [] },
@@ -131,5 +134,12 @@ const testAttemptSchema = new mongoose.Schema(
 );
 
 testAttemptSchema.index({ userId: 1, createdAt: -1 });
+testAttemptSchema.index({ userId: 1, status: 1, submittedAt: -1 });
+testAttemptSchema.index({ status: 1, mode: 1, deadlineAt: 1 });
+// Prevent duplicate concurrent active attempts for the same (userId, mode) workflow at the DB level
+testAttemptSchema.index(
+  { userId: 1, mode: 1 },
+  { unique: true, partialFilterExpression: { status: "IN_PROGRESS" } }
+);
 
 export const TestAttempt = mongoose.model("TestAttempt", testAttemptSchema);

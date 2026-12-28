@@ -35,7 +35,7 @@ export const GATE_CS_STUDY_NOTES = [
     variants:
       "- **Diagonalizability:** $A$ is diagonalizable iff algebraic multiplicity equals geometric multiplicity for every eigenvalue (guaranteed if all eigenvalues are distinct, or if $A$ is real symmetric).\n- **Real Symmetric Matrices:** All eigenvalues are real, and eigenvectors corresponding to distinct eigenvalues are orthogonal.",
     trap:
-      "Zero in the set ($\mathbf{0} \\in W$) is necessary but not sufficient for a subspace—also verify $u+v \\in W$ (e.g., union of two lines fails).",
+      "Zero in the set ($\\mathbf{0} \\in W$) is necessary but not sufficient for a subspace—also verify $u+v \\in W$ (e.g., union of two lines fails).",
     text:
       "Linear Algebra Quick Reference: Rank-Nullity rank(A) + nullity(A) = n. Ax = b consistent iff rank(A) = rank([A|b]). Eigenvalues: det(A - lambda I) = 0, sum = trace(A), product = det(A). Real symmetric matrices have real eigenvalues and orthogonal eigenvectors; diagonalizable iff AM = GM for every eigenvalue. Grassmann: dim(U+V) = dim(U)+dim(V)-dim(U intersect V).",
   },

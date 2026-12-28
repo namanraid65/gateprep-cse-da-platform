@@ -5,6 +5,29 @@ from typing import Any
 
 from .rag_engine import GateRagEngine
 
+# Out-of-syllabus GATE 2027 CS Linear Algebra topics (never recommended in standard plans)
+_OOS_LA_SUBTOPICS = {
+    "subspaces",
+    "span",
+    "basis and dimension",
+    "vector spaces",
+    "vector spaces and subspaces",
+    "basis",
+    "dimension",
+}
+
+
+def _is_cs2027_plan_eligible(subject: str, topic_name: str) -> bool:
+    s_low = (subject or "").strip().lower()
+    t_low = (topic_name or "").strip().lower()
+    if not s_low or not t_low:
+        return False
+    if "legacy" in s_low or "out of gate" in s_low or "removed from gate" in s_low:
+        return False
+    if s_low == "engineering mathematics" and t_low in _OOS_LA_SUBTOPICS:
+        return False
+    return True
+
 # Canonical 5-Year (2022–2026) High-ROI GATE CSE Subtopics ordered by avg marks x appearance probability
 DEFAULT_PRIORITY_TOPICS = [
     {"subject": "General Aptitude", "topic": "Quantitative Aptitude", "avg_marks": 5.38, "appearance_pct": 100.0, "accuracy": 50.0},
@@ -214,7 +237,7 @@ def generate_spaced_repetition_plan(
             "incorrect": int(t.get("incorrect", 0)),
         }
         for t in (topic_performance or [])
-        if t.get("topic")
+        if t.get("topic") and _is_cs2027_plan_eligible(t.get("subject", ""), t.get("topic", ""))
     ]
 
     strong_topics = {_normalize_key(c["topic"]) for c in cleaned if c["accuracy"] >= 75.0 and c["incorrect"] < 2}
@@ -235,11 +258,15 @@ def generate_spaced_repetition_plan(
 
     for c in cleaned:
         ek_raw = _normalize_key(c["topic"])
-        has_mistakes = mistake_map.get(ek_raw, 0) > 0 or syl_map.get(ek_raw) == "Revision Required"
-        if c["accuracy"] < 75.0 or c["incorrect"] >= 2 or has_mistakes:
+        sk_raw = _normalize_key(c["subject"])
+        s_stat = syl_map.get(ek_raw) or syl_map.get(f"{sk_raw}::{ek_raw}") or "Not Started"
+        has_mistakes = (mistake_map.get(ek_raw, 0) > 0) or (mistake_map.get(f"{sk_raw}::{ek_raw}", 0) > 0)
+        if s_stat == "Completed" and not has_mistakes:
+            continue
+        if c["accuracy"] < 75.0 or c["incorrect"] >= 2 or has_mistakes or s_stat == "Revision Required":
             enriched = _enrich_with_student_signals(_compute_roi_fields(c, weight_lookup, subject_best_lookup, priority_set, conf_map))
             ek = _normalize_key(enriched["topic"])
-            if ek not in strong_topics or has_mistakes:
+            if ek not in strong_topics or has_mistakes or s_stat == "Revision Required":
                 prev = candidate_map.get(ek)
                 if not prev or enriched["roi_score"] > prev["roi_score"]:
                     candidate_map[ek] = enriched
@@ -247,10 +274,12 @@ def generate_spaced_repetition_plan(
     for d in catalog:
         t_name = d.get("subtopic") or d.get("topic") or ""
         subj = d.get("subject", "General")
+        if not _is_cs2027_plan_eligible(subj, t_name):
+            continue
         nk = _normalize_key(t_name)
         sk = _normalize_key(subj)
         s_stat = syl_map.get(nk) or syl_map.get(f"{sk}::{nk}") or "Not Started"
-        has_mistakes = mistake_map.get(nk, 0) > 0
+        has_mistakes = (mistake_map.get(nk, 0) > 0) or (mistake_map.get(f"{sk}::{nk}", 0) > 0)
         # Respect syllabus completion: skip Completed topics unless unresolved mistakes exist
         if s_stat == "Completed" and not has_mistakes:
             continue

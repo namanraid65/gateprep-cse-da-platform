@@ -131,7 +131,7 @@ export default function ResultReviewPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-3 text-xs">
           <div className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-300">
             <Clock className="w-4 h-4 text-blue-700" />
-            Total Time Taken: {mins}m {secs}s / {attempt.config?.durationMinutes}m
+            Total Time Taken: {mins}m {secs}s{attempt.isPracticeMode || (attempt.mode !== "FULL_MOCK" && attempt.mode !== "PYQ_PAPER") ? " (Untimed Practice)" : ` / ${attempt.config?.durationMinutes}m`}
           </div>
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
@@ -354,7 +354,7 @@ export default function ResultReviewPage() {
                       {statusIcon}
                       {q?.uid && (
                         <Link
-                          to={`/ai-tutor?uid=${encodeURIComponent(q.uid)}&wrong=${encodeURIComponent(rv?.userAnswerDisplay || "")}&subject=${encodeURIComponent(q.subject || "")}&topic=${encodeURIComponent(q.subtopic || q.topic || "")}`}
+                          to={`/ai-tutor?uid=${encodeURIComponent(q.uid)}${!rv?.isCorrect && rv?.isAttempted && rv?.userAnswerDisplay ? `&wrong=${encodeURIComponent(rv.userAnswerDisplay)}` : ""}&subject=${encodeURIComponent(q.subject || "")}&topic=${encodeURIComponent(q.subtopic || q.topic || "")}`}
                           className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-100"
                         >
                           Ask AI Tutor
@@ -372,7 +372,7 @@ export default function ResultReviewPage() {
                     <RichContent key={ti} html={tb} />
                   ))}
                   {q?.stemImg && (
-                    <img src={resolveAssetUrl(q.stemImg)} alt="Question diagram" className="max-h-72 bg-white p-2 rounded border" />
+                    <img src={resolveAssetUrl(q.stemImg)} alt="Question diagram" loading="lazy" decoding="async" className="max-h-72 max-w-full bg-white p-2 rounded border" />
                   )}
 
                   {q?.qtype !== "NAT" && (
@@ -402,7 +402,7 @@ export default function ResultReviewPage() {
                             <span className="font-bold">({k})</span>
                             <div className="flex-1">
                               {opt?.html && <RichContent html={opt.html} />}
-                              {opt?.img && <img src={resolveAssetUrl(opt.img)} alt={`Option ${k}`} className="max-h-24 bg-white p-1 rounded mt-1" />}
+                              {opt?.img && <img src={resolveAssetUrl(opt.img)} alt={`Option ${k}`} loading="lazy" decoding="async" className="max-h-24 max-w-full bg-white p-1 rounded mt-1" />}
                             </div>
                           </div>
                         );

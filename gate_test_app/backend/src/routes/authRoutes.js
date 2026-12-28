@@ -115,6 +115,11 @@ router.post("/google", async (req, res, next) => {
       if (changed) {
         await user.save();
       }
+      if (user.isActive === false) {
+        return res.status(403).json({ error: "This account has been disabled by an administrator." });
+      }
+      user.lastLoginAt = new Date();
+      await user.save();
     } else {
       user = await User.create({
         name: displayName,
@@ -185,6 +190,11 @@ router.post("/login", async (req, res, next) => {
     if (!ok) {
       return res.status(401).json({ error: "Invalid email or password" });
     }
+    if (user.isActive === false) {
+      return res.status(403).json({ error: "This account has been disabled by an administrator." });
+    }
+    user.lastLoginAt = new Date();
+    await user.save();
     const token = signToken(user);
     res.json({
       token,

@@ -343,3 +343,193 @@ def test_faculty_tutor_modes_misconceptions_and_cs_lock():
     assert sr["max_daily_minutes_scheduled"] <= 180
     assert any(t.get("mistake_count", 0) == 3 for t in sr["tasks"])
     assert all(t["topic"] != "Quantitative Aptitude" for t in sr["weak_topics"])
+
+
+def test_ml_service_auth_retrain_protection_and_rate_limit(monkeypatch):
+    from app import config as app_config
+    from app.main import reset_rate_limits
+
+    reset_rate_limits()
+
+    # 1. /retrain must fail closed when ML_SERVICE_API_KEY is unset
+    monkeypatch.setattr(app_config, "ML_SERVICE_API_KEY", "")
+    r_disabled = client.post("/retrain")
+    assert r_disabled.status_code == 403
+
+    # 2. When ML_SERVICE_API_KEY is configured, unauthorized calls to protected endpoints & /retrain fail (401)
+    monkeypatch.setattr(app_config, "ML_SERVICE_API_KEY", "super-secret-ml-service-key-2027")
+    assert client.get("/health").status_code == 200  # health stays public
+    assert client.get("/model-metrics").status_code == 401
+    assert client.get("/model-metrics", headers={"X-ML-API-Key": "wrong-key"}).status_code == 401
+    assert client.post("/retrain").status_code == 401
+    assert client.post("/retrain", headers={"X-ML-API-Key": "wrong"}).status_code == 401
+    assert client.post("/predict", json={"prev_accuracy": 0.5, "topic_accuracy": 0.5}).status_code == 401
+
+    # 3. Authorized call with matching X-ML-API-Key succeeds
+    ok_res = client.get("/model-metrics", headers={"X-ML-API-Key": "super-secret-ml-service-key-2027"})
+    assert ok_res.status_code == 200
+
+    # 4. In production mode without ML_SERVICE_API_KEY, protected endpoints fail closed (503)
+    monkeypatch.setattr(app_config, "ML_SERVICE_API_KEY", "")
+    monkeypatch.setattr(app_config, "APP_ENV", "production")
+    assert client.get("/model-metrics").status_code == 503
+    assert client.post("/predict", json={"prev_accuracy": 0.5, "topic_accuracy": 0.5}).status_code == 503
+
+    # 5. Rate limiter returns HTTP 429 when limit exceeded
+    monkeypatch.setattr(app_config, "APP_ENV", "development")
+    monkeypatch.setattr(app_config, "ML_SERVICE_API_KEY", "k")
+    monkeypatch.setattr(app_config, "ML_RATE_LIMIT_PER_MIN", 3)
+    reset_rate_limits()
+    assert client.get("/model-metrics", headers={"X-ML-API-Key": "k"}).status_code == 200
+    assert client.get("/model-metrics", headers={"X-ML-API-Key": "k"}).status_code == 200
+    assert client.get("/model-metrics", headers={"X-ML-API-Key": "k"}).status_code == 200
+    r429 = client.get("/model-metrics", headers={"X-ML-API-Key": "k"})
+    assert r429.status_code == 429
+    assert "Retry-After" in r429.headers
+    reset_rate_limits()
+
+
+def test_synthetic_metadata_baselines_and_leakage_free_split():
+    from app.ml_predictor import (
+        FEATURE_COLUMNS,
+        build_synthetic_gate_interactions,
+        split_dataset_leakage_free,
+    )
+
+    h = client.get("/health").json()
+    assert h["artifact_status"]["compatible"] is True
+    assert h["artifact_status"]["synthetic_only"] is True
+    assert h["artifact_status"]["experimental"] is True
+    assert h["rag_corpus_version"] == "cs2027-v2"
+
+    m = client.get("/model-metrics").json()
+    assert m["experimental"] is True
+    assert m["synthetic_only"] is True
+    assert m["prediction_label"] == "experimental_estimate"
+    assert m["features"] == FEATURE_COLUMNS
+    assert "synthetic" in m["disclaimer"].lower()
+    assert "majority_class" in m["baselines"]
+    assert "prior_accuracy_average" in m["baselines"]
+    assert m["dataset"]["train_samples"] > 0
+    assert m["dataset"]["validation_samples"] > 0
+    assert m["dataset"]["test_samples"] > 0
+
+    df = build_synthetic_gate_interactions(n_samples=600, seed=7)
+    tr, va, te, strategy = split_dataset_leakage_free(df, seed=7)
+    assert strategy == "group_by_student_split"
+    assert set(tr["student_hash"]).isdisjoint(set(va["student_hash"]))
+    assert set(tr["student_hash"]).isdisjoint(set(te["student_hash"]))
+    assert set(va["student_hash"]).isdisjoint(set(te["student_hash"]))
+
+    # Chronological time-based split check
+    df["attempted_at"] = [f"2026-01-{(i % 28) + 1:02d}T10:00:00Z" for i in range(len(df))]
+    tr_t, va_t, te_t, strat_t = split_dataset_leakage_free(df, seed=7, prefer_time_split=True)
+    assert strat_t == "chronological_time_split"
+    assert tr_t["attempted_at"].max() <= va_t["attempted_at"].min()
+    assert va_t["attempted_at"].max() <= te_t["attempted_at"].min()
+
+
+def test_adaptive_retry_incorrect_skip_correct_and_oos_guard():
+    res = client.post(
+        "/adaptive-select",
+        json={
+            "student_profile": {
+                "prev_accuracy": 0.60,
+                "topic_stats": {
+                    "Operating System::Deadlock": {"accuracy": 40.0, "attempts": 5, "avg_time": 90.0},
+                },
+            },
+            "candidates": [
+                {"uid": "2014_CS3|15", "subject": "Engineering Mathematics", "topic": "Linear Algebra", "subtopic": "Matrices", "difficulty": "Medium", "qtype": "MCQ", "marks": 1},
+                {"uid": "CURATED|LA|SUB|01", "subject": "Engineering Mathematics", "topic": "Linear Algebra", "subtopic": "Subspaces", "difficulty": "Medium", "qtype": "MCQ", "marks": 1},
+                {"uid": "ALREADY_OK", "subject": "Operating System", "topic": "Operating System", "subtopic": "Deadlock", "difficulty": "Easy", "qtype": "MCQ", "marks": 1},
+                {"uid": "RETRY_BAD", "subject": "Operating System", "topic": "Operating System", "subtopic": "Deadlock", "difficulty": "Medium", "qtype": "MCQ", "marks": 2},
+                {"uid": "FRESH_Q", "subject": "Algorithms", "topic": "Algorithms", "subtopic": "Searching, sorting, hashing", "difficulty": "Medium", "qtype": "MCQ", "marks": 1},
+            ],
+            "count": 2,
+            "incorrect_uids": ["RETRY_BAD"],
+            "correct_uids": ["ALREADY_OK"],
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["experimental"] is True
+    uids = [x["uid"] for x in body["selected"]]
+    assert "2014_CS3|15" not in uids
+    assert "CURATED|LA|SUB|01" not in uids
+    assert "ALREADY_OK" not in uids
+    assert uids[0] == "RETRY_BAD"
+    assert "Revision:" in body["selected"][0]["reason"]
+
+
+def test_rag_oos_exclusion_dedup_and_low_confidence_guard():
+    from app.rag_engine import GateRagEngine
+
+    engine = GateRagEngine()
+    corpus_uids = {r.get("uid") for r in engine.records}
+    assert "2014_CS3|15" not in corpus_uids
+    assert "2007_CS|27" not in corpus_uids
+
+    # Near-duplicate detection check
+    orig_records = engine.records
+    dup_a = {
+        "uid": "DUP_TEST_A",
+        "kind": "question",
+        "subject": "Databases",
+        "topic": "Databases",
+        "subtopic": "Normalization",
+        "year": 2024,
+        "streams": ["CS"],
+        "stem_text": "Consider a relational schema R with attributes A B C D and functional dependencies determine whether R is in BCNF or 3NF",
+        "explanation_text": "Check candidate keys and BCNF decomposition.",
+    }
+    dup_b = {**dup_a, "uid": "DUP_TEST_B"}
+    try:
+        from app.rag_engine import _is_near_duplicate, _normalized_stem_fingerprint
+        fp_a = _normalized_stem_fingerprint(dup_a["stem_text"])
+        fp_b = _normalized_stem_fingerprint(dup_b["stem_text"])
+        assert _is_near_duplicate(fp_b, [fp_a]) is True
+    finally:
+        engine.records = orig_records
+
+    # Low-confidence gibberish query returns clarification prompt
+    low_res = client.post("/tutor/ask", json={"question": "xzqvk mnpwrty flibberish", "mode": "explain"})
+    assert low_res.status_code == 200
+    low_body = low_res.json()
+    assert low_body["low_confidence"] is True
+    assert low_body["explanation_origin"] == "low_confidence_guard"
+    assert low_body["retrieved_context"] == []
+
+    # exclude_uids respected
+    s1 = client.post("/semantic-search", json={"query": "Dijkstra shortest path", "top_k": 3}).json()["results"]
+    assert len(s1) > 0
+    first_uid = s1[0]["uid"]
+    assert "source_classification" in s1[0]
+    s2 = client.post("/semantic-search", json={"query": "Dijkstra shortest path", "top_k": 3, "exclude_uids": [first_uid]}).json()["results"]
+    assert all(r["uid"] != first_uid for r in s2)
+
+
+def test_study_planner_excludes_completed_and_oos_topics():
+    res = client.post(
+        "/study-plan",
+        json={
+            "topic_performance": [
+                {"subject": "Engineering Mathematics", "topic": "Subspaces", "accuracy": 20.0, "incorrect": 5},
+                {"subject": "Databases", "topic": "ER-model", "accuracy": 55.0, "incorrect": 2},
+            ],
+            "days": 14,
+            "daily_minutes": 90,
+            "syllabus_status": {
+                "er-model": "Completed",
+                "databases::er-model": "Completed",
+            },
+            "mistake_counts": {},
+        },
+    )
+    assert res.status_code == 200
+    plan = res.json()
+    topics = {w["topic"].lower() for w in plan["weak_topics"]}
+    assert "subspaces" not in topics
+    assert "er-model" not in topics
+    assert all(t["topic"].lower() != "subspaces" for t in plan["tasks"])
+    assert all(t["topic"].lower() != "er-model" for t in plan["tasks"])

@@ -1,0 +1,107 @@
+name: GATEPrep CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+# Least-privilege token; never auto-deploy from pull requests
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend Build & SEO Assets
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gate_test_app/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: gate_test_app/frontend/package-lock.json
+      - name: Install dependencies (reproducible)
+        run: npm ci --include=dev
+      - name: Build production bundle
+        run: npm run build
+      - name: Verify required dist artifacts
+        run: |
+          test -f dist/index.html
+          test -f dist/robots.txt
+          test -f dist/sitemap.xml
+          test -d dist/static
+
+  backend:
+    name: Backend Tests & Script Checks
+    runs-on: ubuntu-latest
+    env:
+      NODE_ENV: test
+    defaults:
+      run:
+        working-directory: gate_test_app/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: gate_test_app/backend/package-lock.json
+      - name: Install dependencies (reproducible)
+        run: npm ci --include=dev
+      - name: Syntax check operational scripts
+        run: |
+          node --check scripts/backup.js
+          node --check scripts/restore.js
+          node --check scripts/verify-recovery.js
+          node --check scripts/smoke-check.js
+      - name: Run Vitest suite
+        run: npm test
+
+  ml-service:
+    name: Python ML/RAG Service Checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gate_test_app/ml_service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: gate_test_app/ml_service/requirements.txt
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+      - name: Validate FastAPI import
+        run: python -c "from app.main import app; assert app.title; print('ML_IMPORT_OK')"
+      - name: Run pytest suite
+        run: pytest -v
+
+  security-hygiene:
+    name: Repository Secret & Config Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure no .env files or real MongoDB URIs are committed
+        run: |
+          if git ls-files | grep -E '(^|/)\.env$'; then
+            echo "ERROR: Committed .env file detected."
+            exit 1
+          fi
+          if git grep -nE 'mongodb\+srv://[^<\s"'"'"']+:' -- ':!*.md' ':!*.example' ':!*.test.js'; then
+            echo "ERROR: Possible hardcoded MongoDB credentials found."
+            exit 1
+          fi
+          test -f render.yaml
+          test -f gate_test_app/backend/.env.example
+          test -f gate_test_app/frontend/.env.example
+          test -f gate_test_app/ml_service/.env.example
+          echo "HYGIENE_OK"

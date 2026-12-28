@@ -572,7 +572,7 @@ export default function MistakeNotebookPage() {
                   <RichContent html={m.stemHtml} className="text-sm" />
                   {m.codeHtml && <RichContent html={m.codeHtml} isCode />}
                   {m.stemImg && (
-                    <img src={resolveAssetUrl(m.stemImg)} alt="Diagram" className="max-h-52 bg-white p-1 rounded border" />
+                    <img src={resolveAssetUrl(m.stemImg)} alt="Question diagram" loading="lazy" decoding="async" className="max-h-52 max-w-full bg-white p-1 rounded border" />
                   )}
 
                   {m.qtype !== "NAT" && m.options && (
@@ -585,7 +585,7 @@ export default function MistakeNotebookPage() {
                             <span className="font-bold">({k})</span>
                             <div className="flex-1">
                               {opt?.html && <RichContent html={opt.html} />}
-                              {opt?.img && <img src={resolveAssetUrl(opt.img)} alt={`Option ${k}`} className="max-h-20 bg-white p-1 rounded mt-1" />}
+                              {opt?.img && <img src={resolveAssetUrl(opt.img)} alt={`Option ${k}`} loading="lazy" decoding="async" className="max-h-20 max-w-full bg-white p-1 rounded mt-1" />}
                             </div>
                           </div>
                         );

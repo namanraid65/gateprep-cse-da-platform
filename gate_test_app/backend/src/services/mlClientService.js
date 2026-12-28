@@ -4,6 +4,88 @@ import { getActiveSyllabusConfig, getInSyllabusMongoConditions } from "./syllabu
 import { computeStudentSyllabusProgress } from "./syllabusProgressService.js";
 import { getMistakeNotebookData } from "./mistakeService.js";
 import { GATE_CS_STUDY_NOTES } from "../data/gateStudyNotes.js";
+import { isQuestionEligibleForCs2027, OUT_OF_SYLLABUS_LA_SUBTOPICS } from "./cs2027SyllabusAllowlist.js";
+
+export const MODEL_FEATURE_COLUMNS = [
+  "prev_accuracy",
+  "topic_accuracy",
+  "avg_response_time",
+  "difficulty_code",
+  "num_attempts",
+  "recent_accuracy_trend",
+  "qtype_code",
+  "marks",
+];
+
+export const DIFFICULTY_CODES = { Easy: 0, Medium: 1, Hard: 2 };
+export const QTYPE_CODES = { MCQ: 0, NAT: 1, MSQ: 2 };
+
+export function buildOnlinePredictionFeatures(profile, { subject = "", topic = "", difficulty = "Medium", qtype = "MCQ", marks = 1 } = {}) {
+  const stats = profile?.topic_stats || {};
+  const tInfo =
+    (subject && topic && stats[`${subject}::${topic}`]) ||
+    (topic && stats[topic]) ||
+    null;
+  const prevAcc = Math.max(0, Math.min(1, Number(profile?.prev_accuracy ?? 0.55)));
+  const topicAcc = tInfo ? Math.max(0, Math.min(1, Number(tInfo.accuracy) / 100)) : prevAcc;
+  const avgResp = Math.max(5, Math.min(300, Number(tInfo?.avg_time ?? profile?.avg_response_time ?? 60)));
+  const trend = Math.max(-0.5, Math.min(0.5, Number(profile?.recent_accuracy_trend ?? 0)));
+  const numAtt = Math.max(0, Math.floor(Number(tInfo?.attempts ?? 0)));
+  const normMarks = Number(marks) === 2 ? 2 : 1;
+  return {
+    prev_accuracy: Number(prevAcc.toFixed(4)),
+    topic_accuracy: Number(topicAcc.toFixed(4)),
+    avg_response_time: Number(avgResp.toFixed(1)),
+    difficulty,
+    difficulty_code: DIFFICULTY_CODES[difficulty] ?? 1,
+    num_attempts: numAtt,
+    recent_accuracy_trend: Number(trend.toFixed(4)),
+    qtype,
+    qtype_code: QTYPE_CODES[qtype] ?? 0,
+    marks: normMarks,
+  };
+}
+
+function normalizeStemFingerprint(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 22)
+    .join(" ");
+}
+
+function isNearDuplicateStem(fp, seenFps) {
+  if (!fp) return false;
+  const cTokens = new Set(fp.split(" ").filter(Boolean));
+  if (cTokens.size < 6) return false;
+  for (const prev of seenFps) {
+    if (fp === prev) return true;
+    const pTokens = new Set(prev.split(" ").filter(Boolean));
+    let inter = 0;
+    for (const tok of cTokens) if (pTokens.has(tok)) inter += 1;
+    const overlap = inter / Math.max(1, Math.min(cTokens.size, pTokens.size));
+    if (overlap >= 0.88) return true;
+  }
+  return false;
+}
+
+function dedupeQuestionResults(items) {
+  const seenUids = new Set();
+  const seenFps = [];
+  const out = [];
+  for (const item of items || []) {
+    const uid = String(item?.uid || "");
+    if (uid && seenUids.has(uid)) continue;
+    const fp = normalizeStemFingerprint(item?.stem_text || item?.text || "");
+    if (item?.kind !== "study_note" && isNearDuplicateStem(fp, seenFps)) continue;
+    if (uid) seenUids.add(uid);
+    if (fp) seenFps.push(fp);
+    out.push(item);
+  }
+  return out;
+}
 
 const ML_SERVICE_URL = () => (process.env.ML_SERVICE_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
@@ -11,9 +93,14 @@ async function callMlService(path, method = "GET", body = null, timeoutMs = 6000
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const headers = { "Content-Type": "application/json" };
+    const apiKey = (process.env.ML_SERVICE_API_KEY || "").trim();
+    if (apiKey) {
+      headers["X-ML-API-Key"] = apiKey;
+    }
     const res = await fetch(`${ML_SERVICE_URL()}${path}`, {
       method,
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
@@ -34,6 +121,9 @@ export async function buildStudentMlProfile(userId) {
     userId,
     status: { $in: ["SUBMITTED", "AUTO_SUBMITTED"] },
   })
+    .select(
+      "summary.correctCount summary.incorrectCount summary.accuracy summary.timeTakenSeconds summary.topicStats summary.subjectStats items.status items.timeSpentSeconds"
+    )
     .sort({ submittedAt: 1, createdAt: 1 })
     .lean();
 
@@ -51,22 +141,48 @@ export async function buildStudentMlProfile(userId) {
 
   let correct = 0;
   let incorrect = 0;
-  let timeSum = 0;
-  let qTotal = 0;
+  let attemptedTimeSum = 0;
+  let attemptedTimeCount = 0;
+  let outlierCount = 0;
   const recentAccs = [];
   const topicAgg = new Map();
   const subjAgg = new Map();
+  const seenAttemptIds = new Set();
 
   for (const att of attempts) {
+    const attId = att._id ? String(att._id) : "";
+    if (attId && seenAttemptIds.has(attId)) continue;
+    if (attId) seenAttemptIds.add(attId);
+
     const sm = att.summary || {};
     correct += sm.correctCount || 0;
     incorrect += sm.incorrectCount || 0;
-    timeSum += sm.timeTakenSeconds || 0;
-    qTotal += att.items?.length || 0;
     recentAccs.push(Number(sm.accuracy || 0) / 100);
 
+    // Calculate response time strictly from ATTEMPTED questions (exclude unanswered)
+    let attItemTimeCount = 0;
+    for (const it of att.items || []) {
+      const isAttempted = it.status === "ANSWERED" || it.status === "ANSWERED_AND_MARKED";
+      if (!isAttempted) continue;
+      const sec = Number(it.timeSpentSeconds);
+      if (!Number.isFinite(sec) || sec < 0) continue;
+      attItemTimeCount += 1;
+      attemptedTimeCount += 1;
+      attemptedTimeSum += sec;
+      if (sec > 300) outlierCount += 1;
+    }
+    if (attItemTimeCount === 0) {
+      const smAttempted = (sm.correctCount || 0) + (sm.incorrectCount || 0);
+      const smSec = Number(sm.timeTakenSeconds);
+      if (smAttempted > 0 && Number.isFinite(smSec) && smSec > 0) {
+        attemptedTimeCount += smAttempted;
+        attemptedTimeSum += smSec;
+      }
+    }
+
     for (const t of sm.topicStats || []) {
-      const cur = topicAgg.get(t.topic) || {
+      const tKey = `${t.subject || "General"}::${t.topic || "General"}`;
+      const cur = topicAgg.get(tKey) || {
         subject: t.subject,
         topic: t.topic,
         correct: 0,
@@ -76,9 +192,10 @@ export async function buildStudentMlProfile(userId) {
       };
       cur.correct += t.correct || 0;
       cur.incorrect += t.incorrect || 0;
-      cur.attempts += t.attempted || (t.correct || 0) + (t.incorrect || 0);
-      cur.timeSum += t.timeSpentSeconds || 0;
-      topicAgg.set(t.topic, cur);
+      cur.attempts += (t.correct || 0) + (t.incorrect || 0);
+      const tSec = Number(t.timeSpentSeconds);
+      cur.timeSum += Number.isFinite(tSec) && tSec >= 0 ? tSec : 0;
+      topicAgg.set(tKey, cur);
     }
 
     for (const s of sm.subjectStats || []) {
@@ -90,13 +207,14 @@ export async function buildStudentMlProfile(userId) {
       };
       cur.correct += s.correct || 0;
       cur.incorrect += s.incorrect || 0;
-      cur.attempts += s.attempted || (s.correct || 0) + (s.incorrect || 0);
+      cur.attempts += (s.correct || 0) + (s.incorrect || 0);
       subjAgg.set(s.subject, cur);
     }
   }
 
   const prevAccuracy = correct + incorrect > 0 ? correct / (correct + incorrect) : 0.55;
-  const avgResponseTime = qTotal > 0 ? Math.max(15, Math.min(240, timeSum / qTotal)) : 65;
+  const avgResponseTime =
+    attemptedTimeCount > 0 ? Math.max(15, Math.min(240, attemptedTimeSum / attemptedTimeCount)) : 65;
 
   let trend = 0;
   if (recentAccs.length >= 2) {
@@ -109,15 +227,20 @@ export async function buildStudentMlProfile(userId) {
   const topicPerformance = [];
   for (const t of topicAgg.values()) {
     const denom = t.correct + t.incorrect;
-    const accPct = denom > 0 ? Number(((t.correct / denom) * 100).toFixed(1)) : Number((prevAccuracy * 100).toFixed(1));
+    if (denom === 0) continue; // Skip topics that were only seen/unattempted so they aren't mislabeled as weak with prevAccuracy
+    const accPct = Number(((t.correct / denom) * 100).toFixed(1));
     const avgTime = t.attempts > 0 ? Number((t.timeSum / t.attempts).toFixed(1)) : avgResponseTime;
-    topicStatsObj[t.topic] = { accuracy: accPct, attempts: t.attempts, avg_time: avgTime };
+    const entry = { accuracy: accPct, attempts: denom, avg_time: avgTime };
+    topicStatsObj[`${t.subject}::${t.topic}`] = entry;
+    if (!topicStatsObj[t.topic] || denom > topicStatsObj[t.topic].attempts) {
+      topicStatsObj[t.topic] = entry;
+    }
     topicPerformance.push({
       subject: t.subject,
       topic: t.topic,
       accuracy: accPct,
       incorrect: t.incorrect,
-      attempts: t.attempts,
+      attempts: denom,
       avgTime,
     });
   }
@@ -134,6 +257,8 @@ export async function buildStudentMlProfile(userId) {
   return {
     prev_accuracy: Number(prevAccuracy.toFixed(4)),
     avg_response_time: Number(avgResponseTime.toFixed(1)),
+    attempted_timing_count: attemptedTimeCount,
+    timing_outlier_count: outlierCount,
     recent_accuracy_trend: Number(trend.toFixed(4)),
     total_attempts: attempts.length,
     topic_stats: topicStatsObj,
@@ -155,6 +280,9 @@ function heuristicPredict(feat) {
     lr_probability: Number(p.toFixed(4)),
     predicted_label: p >= 0.5 ? 1 : 0,
     readiness_band: p >= 0.72 ? "High Mastery" : p >= 0.45 ? "Optimal Challenge" : "Needs Practice",
+    experimental: true,
+    is_synthetic_model: true,
+    prediction_label: "experimental_estimate",
     fallback: true,
   };
 }
@@ -166,10 +294,10 @@ export async function getMlHealthAndMetrics() {
       callMlService("/model-metrics", "GET", null, 3000),
     ]);
     return { online: true, health, metrics };
-  } catch (err) {
+  } catch {
     return {
       online: false,
-      error: err.message,
+      error: "ML service is currently unavailable. Local heuristic fallback is active.",
       health: { ok: false, service: "Offline (Graceful Fallback Active)", rag_documents: 0 },
       metrics: null,
     };
@@ -179,18 +307,56 @@ export async function getMlHealthAndMetrics() {
 export async function predictQuestionPerformance(features) {
   try {
     const res = await callMlService("/predict", "POST", features, 4000);
-    return { ...res, modelUsed: "random_forest", fallback: false };
+    return {
+      ...res,
+      modelUsed: res.model_used || "random_forest",
+      experimental: true,
+      is_synthetic_model: Boolean(res.is_synthetic_model ?? true),
+      prediction_label: "experimental_estimate",
+      fallback: false,
+    };
   } catch {
     return { ...heuristicPredict(features), modelUsed: "heuristic_fallback", fallback: true };
   }
 }
 
 export async function selectAdaptiveQuestions({ userId, subjects = [], subtopics = [], count = 15, targetProb = 0.58 }) {
-  const profile = await buildStudentMlProfile(userId);
-  const config = await getActiveSyllabusConfig("CS");
+  const [profile, config, pastAttempts] = await Promise.all([
+    buildStudentMlProfile(userId),
+    getActiveSyllabusConfig("CS"),
+    TestAttempt.find({
+      userId,
+      status: { $in: ["SUBMITTED", "AUTO_SUBMITTED"] },
+    })
+      .sort({ submittedAt: 1, createdAt: 1 })
+      .select("items.questionId items.uid detailedResults.questionId detailedResults.order detailedResults.isAttempted detailedResults.isCorrect")
+      .lean(),
+  ]);
+
+  // Track latest outcome per question UID so correctly answered items aren't repeated
+  // while previously incorrect items are boosted for targeted revision.
+  const latestOutcomeByUid = new Map();
+  const latestOutcomeByQid = new Map();
+  for (const att of pastAttempts) {
+    const uidByOrder = new Map();
+    const uidByQid = new Map();
+    for (const it of att.items || []) {
+      if (it.order != null && it.uid) uidByOrder.set(it.order, it.uid);
+      if (it.questionId && it.uid) uidByQid.set(String(it.questionId), it.uid);
+    }
+    for (const r of att.detailedResults || []) {
+      if (!r.isAttempted) continue;
+      const uid = uidByOrder.get(r.order) || (r.questionId ? uidByQid.get(String(r.questionId)) : null);
+      if (uid) latestOutcomeByUid.set(uid, Boolean(r.isCorrect));
+      if (r.questionId) latestOutcomeByQid.set(String(r.questionId), Boolean(r.isCorrect));
+    }
+  }
+
   const inSyllabusClauses = getInSyllabusMongoConditions(config);
   const query = {
     isValidated: true,
+    streams: "CS",
+    csSyllabusEligible: { $ne: false },
     ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
   };
   if (subjects.length > 0) {
@@ -200,13 +366,52 @@ export async function selectAdaptiveQuestions({ userId, subjects = [], subtopics
     query.subtopic = { $in: subtopics };
   }
 
-  const allCandidates = await Question.find(query)
+  const rawCandidates = await Question.find(query)
     .select("_id uid subject topic subtopic difficulty qtype marks stemHtml codeHtml tablesHtml stemImg options answerKey")
     .lean();
 
-  // Sample up to 240 diverse candidates to score quickly via ML
-  const shuffled = [...allCandidates].sort(() => Math.random() - 0.5);
-  const candidates = shuffled.slice(0, Math.min(240, shuffled.length));
+  const allCandidates = rawCandidates.filter((q) => isQuestionEligibleForCs2027(q));
+
+  const correctUidSet = new Set();
+  const incorrectUidSet = new Set();
+  for (const q of allCandidates) {
+    const outcome = latestOutcomeByUid.has(q.uid)
+      ? latestOutcomeByUid.get(q.uid)
+      : latestOutcomeByQid.get(String(q._id));
+    if (outcome === true) correctUidSet.add(q.uid);
+    else if (outcome === false) incorrectUidSet.add(q.uid);
+  }
+
+  // Deterministic smart pre-ranking over ALL eligible candidates (fixes blind random 240-slice bug):
+  // Always keep previously incorrect questions, weak-topic questions, and low-coverage topics first.
+  const preRanked = allCandidates.map((q) => {
+    const tInfo =
+      profile.topic_stats[`${q.subject}::${q.subtopic}`] ||
+      profile.topic_stats[`${q.subject}::${q.topic}`] ||
+      profile.topic_stats[q.subtopic] ||
+      profile.topic_stats[q.topic];
+    const isIncorrectRetry = incorrectUidSet.has(q.uid);
+    const isAlreadyCorrect = correctUidSet.has(q.uid);
+    const tAcc = tInfo ? tInfo.accuracy / 100 : null;
+    const tAttempts = tInfo ? tInfo.attempts : 0;
+    const preScore =
+      (isIncorrectRetry ? 2.5 : 0) +
+      (isAlreadyCorrect ? -2.0 : 0) +
+      (tAcc === null ? 1.1 : (1 - tAcc) * 1.8) +
+      (tAttempts < 3 ? 0.4 : 0) +
+      Math.random() * 0.08;
+    return { q, preScore };
+  });
+  preRanked.sort((a, b) => b.preScore - a.preScore);
+
+  const freshOrRetryCount = allCandidates.filter((q) => !correctUidSet.has(q.uid)).length;
+  const basePool =
+    freshOrRetryCount >= count
+      ? preRanked.filter((x) => !correctUidSet.has(x.q.uid)).map((x) => x.q)
+      : preRanked.map((x) => x.q);
+
+  // Build a balanced pool (up to 450 items) preserving top priority items while spanning subjects/difficulties
+  const candidates = basePool.slice(0, Math.min(450, basePool.length));
 
   try {
     const mlRes = await callMlService(
@@ -226,6 +431,8 @@ export async function selectAdaptiveQuestions({ userId, subjects = [], subtopics
         })),
         count,
         target_prob: targetProb,
+        incorrect_uids: [...incorrectUidSet].slice(0, 500),
+        correct_uids: [...correctUidSet].slice(0, 1500),
       },
       7000
     );
@@ -236,16 +443,28 @@ export async function selectAdaptiveQuestions({ userId, subjects = [], subtopics
       if (q) picked.push({ question: q, prediction: item });
     }
     if (picked.length > 0) {
-      return { profile, items: picked, fallback: false };
+      return {
+        profile,
+        items: picked,
+        fallback: false,
+        experimental: true,
+        isSyntheticModel: Boolean(mlRes.is_synthetic_model ?? true),
+      };
     }
   } catch {
     // Fall through to graceful local adaptive selection
   }
 
-  // Fallback local weak-topic adaptive ranking
+  // Synchronized local fallback adaptive ranking (retry incorrect, skip correct, weak-topic & difficulty balance)
   const scored = candidates.map((q) => {
-    const tInfo = profile.topic_stats[q.subtopic] || profile.topic_stats[q.topic];
+    const tInfo =
+      profile.topic_stats[`${q.subject}::${q.subtopic}`] ||
+      profile.topic_stats[`${q.subject}::${q.topic}`] ||
+      profile.topic_stats[q.subtopic] ||
+      profile.topic_stats[q.topic];
     const tAcc = tInfo ? tInfo.accuracy / 100 : profile.prev_accuracy;
+    const isRetryWrong = incorrectUidSet.has(q.uid);
+    const isAlreadyCorrect = correctUidSet.has(q.uid);
     const pred = heuristicPredict({
       prev_accuracy: profile.prev_accuracy,
       topic_accuracy: tAcc,
@@ -255,7 +474,27 @@ export async function selectAdaptiveQuestions({ userId, subjects = [], subtopics
       qtype: q.qtype,
       marks: q.marks,
     });
-    const priority = 0.6 * (1 - tAcc) + 0.4 * (1 - Math.abs(pred.predicted_success_prob - targetProb));
+    const unexploredBonus = (tInfo?.attempts || 0) < 3 ? 0.08 : 0;
+    const retryBoost = isRetryWrong ? 0.28 : 0;
+    const repeatPenalty = isAlreadyCorrect ? -0.35 : 0;
+    const priority =
+      0.52 * (1 - tAcc) +
+      0.28 * (1 - Math.min(1, Math.abs(pred.predicted_success_prob - targetProb) / 0.55)) +
+      unexploredBonus +
+      retryBoost +
+      repeatPenalty;
+
+    let reason;
+    if (isRetryWrong) {
+      reason = `Revision: previously incorrect in ${q.subtopic || q.topic}`;
+    } else if (!tInfo) {
+      reason = `Insufficiently practiced topic (${q.difficulty} · experimental est. ${Math.round(pred.predicted_success_prob * 100)}%)`;
+    } else if (tAcc < 0.65) {
+      reason = `Weak topic focus (${Math.round(tAcc * 100)}% acc, ${tInfo.attempts} attempts)`;
+    } else {
+      reason = `Balanced ${q.difficulty} challenge (experimental est. ${Math.round(pred.predicted_success_prob * 100)}%)`;
+    }
+
     return {
       question: q,
       prediction: {
@@ -269,14 +508,63 @@ export async function selectAdaptiveQuestions({ userId, subjects = [], subtopics
         marks: q.marks,
         predicted_success_prob: pred.predicted_success_prob,
         lr_probability: pred.lr_probability,
+        rf_probability: pred.rf_probability,
         readiness_band: pred.readiness_band,
+        experimental: true,
+        is_synthetic_model: true,
+        prediction_label: "experimental_estimate",
         priority_score: Number(priority.toFixed(4)),
-        reason: tAcc < 0.65 ? `Weak topic focus (${Math.round(tAcc * 100)}% acc)` : `Balanced ${q.difficulty} drill`,
+        is_retry_wrong: isRetryWrong,
+        reason,
       },
     };
   });
   scored.sort((a, b) => b.prediction.priority_score - a.prediction.priority_score);
-  return { profile, items: scored.slice(0, count), fallback: true };
+
+  const easyCap = Math.max(1, Math.ceil(count * 0.35));
+  const medCap = Math.max(1, Math.ceil(count * 0.5));
+  const hardCap = Math.max(1, Math.ceil(count * 0.35));
+  const diffCaps = { Easy: easyCap, Medium: medCap, Hard: hardCap };
+  const diffCounts = { Easy: 0, Medium: 0, Hard: 0 };
+  const topicCounts = new Map();
+  const maxPerTopic = Math.max(3, Math.ceil(count / 3));
+  const chosen = [];
+  const chosenUids = new Set();
+
+  for (const item of scored) {
+    const tKey = `${item.question.subject}::${item.question.subtopic || item.question.topic}`;
+    const dKey = item.question.difficulty || "Medium";
+    if ((topicCounts.get(tKey) || 0) < maxPerTopic && (diffCounts[dKey] || 0) < (diffCaps[dKey] || count)) {
+      chosen.push(item);
+      chosenUids.add(item.question.uid);
+      topicCounts.set(tKey, (topicCounts.get(tKey) || 0) + 1);
+      diffCounts[dKey] = (diffCounts[dKey] || 0) + 1;
+    }
+    if (chosen.length >= count) break;
+  }
+  if (chosen.length < count) {
+    for (const item of scored) {
+      if (chosenUids.has(item.question.uid)) continue;
+      const tKey = `${item.question.subject}::${item.question.subtopic || item.question.topic}`;
+      if ((topicCounts.get(tKey) || 0) < maxPerTopic) {
+        chosen.push(item);
+        chosenUids.add(item.question.uid);
+        topicCounts.set(tKey, (topicCounts.get(tKey) || 0) + 1);
+      }
+      if (chosen.length >= count) break;
+    }
+  }
+  if (chosen.length < count) {
+    for (const item of scored) {
+      if (!chosenUids.has(item.question.uid)) {
+        chosen.push(item);
+        chosenUids.add(item.question.uid);
+      }
+      if (chosen.length >= count) break;
+    }
+  }
+
+  return { profile, items: chosen, fallback: true, experimental: true, isSyntheticModel: true };
 }
 
 const SEARCH_STOPWORDS = new Set([
@@ -326,7 +614,11 @@ function escapeRegex(str) {
 
 function stripHtmlClean(html) {
   return String(html || "")
-    .replace(/<img[^>]*alt=["']([^"']+)["'][^>]*>/gi, " [$1] ")
+    .replace(/<img[^>]*alt=["']([^"']+)["'][^>]*>/gi, (_, alt) => {
+      const a = String(alt || "").trim().toLowerCase();
+      if (!a || a === "formula" || a === "math" || a === "equation") return " (equation in linked question) ";
+      return ` [${alt.trim()}] `;
+    })
     .replace(/<br\s*\/?>/gi, " ")
     .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, " ")
     .replace(/<[^>]+>/g, " ")
@@ -334,7 +626,7 @@ function stripHtmlClean(html) {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&#0*39;/g, "'")
+    .replace(/&#0*39;|&#x0*27;/gi, "'")
     .replace(/&nbsp;/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -474,6 +766,12 @@ function searchStudyNotes(query, subject = null, limit = 2) {
   }
 
   scored.sort((a, b) => b._score - a._score);
+  if (scored.length > 1 && scored[0]._score >= 22) {
+    const topSubj = scored[0].subject;
+    const minScore = scored[0]._score * 0.55;
+    const focused = scored.filter((item) => item.subject === topSubj || item._score >= minScore);
+    return focused.slice(0, limit).map(({ _score, ...rest }) => rest);
+  }
   return scored.slice(0, limit).map(({ _score, ...rest }) => rest);
 }
 
@@ -496,7 +794,7 @@ function isConceptualDoubtQuery(question, questionUid = null) {
   );
 }
 
-export async function semanticQuestionSearch({ query, topK = 8, subject = null, stream = "CS" }) {
+export async function semanticQuestionSearch({ query, topK = 8, subject = null, stream = "CS", excludeUids = [] }) {
   const activeStream = "CS";
   const config = await getActiveSyllabusConfig(activeStream);
   const disabledSubjects = new Set((config.subjects || []).filter((s) => !s.enabled).map((s) => s.name));
@@ -509,28 +807,50 @@ export async function semanticQuestionSearch({ query, topK = 8, subject = null, 
     }
   }
   const inSyllabusClauses = getInSyllabusMongoConditions(config);
+  const excludedSet = new Set(excludeUids || []);
 
   try {
     const res = await callMlService(
       "/semantic-search",
       "POST",
-      { query, top_k: Math.min(30, topK * 2), subject: subject || null, stream: activeStream, only_questions: true },
+      {
+        query,
+        top_k: Math.min(30, topK * 2),
+        subject: subject || null,
+        stream: activeStream,
+        only_questions: true,
+        exclude_uids: [...excludedSet].slice(0, 300),
+      },
       6000
     );
-    const filtered = (res.results || [])
-      .filter((r) => !disabledSubjects.has(r.subject) && !disabledSubtopics.has(r.subtopic))
-      .slice(0, topK);
-    return { results: filtered, embeddingBackend: res.embedding_backend || "sentence-transformers", fallback: false };
+    const filtered = dedupeQuestionResults(
+      (res.results || []).filter(
+        (r) =>
+          !excludedSet.has(r.uid) &&
+          !disabledSubjects.has(r.subject) &&
+          !disabledSubtopics.has(r.subtopic) &&
+          isQuestionEligibleForCs2027(r)
+      )
+    ).slice(0, topK);
+    const maxSim = filtered.length ? Math.max(...filtered.map((r) => Number(r.similarity || 0))) : 0;
+    return {
+      results: filtered,
+      embeddingBackend: res.embedding_backend || "sentence-transformers",
+      lowConfidence: filtered.length === 0 || maxSim < 0.14,
+      fallback: false,
+    };
   } catch {
     // Word-boundary + phrase-ranked MongoDB hybrid search fallback when Python ML service is unavailable
     const { tokens, phrases, expanded } = tokenizeDomainQuery(query);
     if (!tokens.length && !subject) {
-      return { results: [], embeddingBackend: "mongodb-hybrid-fallback", fallback: true };
+      return { results: [], embeddingBackend: "mongodb-hybrid-fallback", lowConfidence: true, fallback: true };
     }
 
     const filter = {
       isValidated: true,
       streams: activeStream,
+      csSyllabusEligible: { $ne: false },
+      ...(excludedSet.size ? { uid: { $nin: [...excludedSet] } } : {}),
       ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
     };
     if (subject) filter.subject = subject;
@@ -564,6 +884,7 @@ export async function semanticQuestionSearch({ query, topK = 8, subject = null, 
     const scoredDocs = [];
 
     for (const d of docs) {
+      if (!isQuestionEligibleForCs2027(d)) continue;
       const stemPlain = stripHtmlClean(d.stemHtml);
       const { conceptText, stepsText, fullText: expPlain } = extractExplanationParts(d.explanationHtml);
       const subtopicLow = (d.subtopic || "").toLowerCase();
@@ -637,6 +958,12 @@ export async function semanticQuestionSearch({ query, topK = 8, subject = null, 
           concept_text: smartTruncateMathSafe(conceptText, 480),
           steps_text: smartTruncateMathSafe(stepsText, 520),
           explanation_text: smartTruncateMathSafe(expPlain, 480),
+          source_classification:
+            d.sourceType === "PYQ" && d.year
+              ? "VERIFIED_OFFICIAL_PYQ"
+              : d.sourceType === "MANUAL_VERIFIED" || d.sourceType === "CURATED"
+              ? "VERIFIED_CURATED_PRACTICE"
+              : "VERIFIED_QUESTION_BANK",
           similarity: Number(Math.min(0.97, Math.max(0.15, score / 28)).toFixed(4)),
           _score: score,
         });
@@ -644,10 +971,18 @@ export async function semanticQuestionSearch({ query, topK = 8, subject = null, 
     }
 
     scoredDocs.sort((a, b) => b._score - a._score || (b.year || 0) - (a.year || 0));
+    let finalDocs = scoredDocs;
+    if (scoredDocs.length > 1 && scoredDocs[0]._score >= 22) {
+      const minKeep = Math.max(scoredDocs[0]._score * 0.45, 9.8);
+      finalDocs = scoredDocs.filter((doc) => doc._score >= minKeep);
+    }
 
+    const deduped = dedupeQuestionResults(finalDocs.map(({ _score, ...rest }) => rest)).slice(0, topK);
+    const maxSim = deduped.length ? Math.max(...deduped.map((r) => Number(r.similarity || 0))) : 0;
     return {
-      results: scoredDocs.slice(0, topK).map(({ _score, ...rest }) => rest),
+      results: deduped,
       embeddingBackend: "mongodb-hybrid-fallback",
+      lowConfidence: deduped.length === 0 || maxSim < 0.22,
       fallback: true,
     };
   }
@@ -746,7 +1081,7 @@ const EXPRESS_MISCONCEPTION_RULES = [
   },
   {
     keys: ["lu", "doolittle", "crout", "decomposition"],
-    msg: "LU Convention Trap: Doolittle sets L_ii = 1, whereas Crout sets U_ii = 1. Always check which triangular matrix has unit diagonal first.",
+    msg: "LU Convention Trap: Doolittle sets Lᵢᵢ = 1, whereas Crout sets Uᵢᵢ = 1. Always check which triangular matrix has unit diagonal first.",
   },
 ];
 
@@ -898,6 +1233,7 @@ export async function askAiTutor({
         stream,
         student_context: studentContext,
         user_wrong_answer: userWrongAnswer || null,
+        exclude_uids: excludeUids.slice(0, 300),
       },
       25000
     );
@@ -919,10 +1255,18 @@ export async function askAiTutor({
         topK,
         subject: subject || pinnedQuestion?.subject || null,
         stream,
+        excludeUids,
       }),
     ]);
 
     const { results, embeddingBackend } = searchRes;
+
+    const topNote = matchedNotes[0] || null;
+    const filteredQuestions =
+      topNote && Number(topNote.similarity || 0) >= 0.78 && !subject
+        ? results.filter((r) => r.subject === topNote.subject || Number(r.similarity || 0) >= 0.75)
+        : results;
+    const effectiveQuestions = filteredQuestions.length > 0 ? filteredQuestions : results;
 
     const mergedQuestions = pinnedQuestion
       ? [
@@ -948,9 +1292,9 @@ export async function askAiTutor({
             })(),
             similarity: 1.0,
           },
-          ...results.filter((r) => r.uid !== pinnedQuestion.uid),
+          ...effectiveQuestions.filter((r) => r.uid !== pinnedQuestion.uid),
         ].slice(0, topK)
-      : results;
+      : effectiveQuestions;
 
     const mergedResults = [...matchedNotes, ...mergedQuestions].slice(0, topK + 2);
 
@@ -960,15 +1304,19 @@ export async function askAiTutor({
       0
     );
 
-    if (!subject && !pinnedQuestion && !isSprintReq && mergedResults.length === 0 && topMatchScore < 0.15) {
+    if (!subject && !pinnedQuestion && !isSprintReq && (mergedResults.length === 0 || topMatchScore < 0.25)) {
       return {
         answer:
-          "### Out of GATE CSE Scope\n\n" +
-          "Your query did not closely match a **GATE CSE (CS)** syllabus topic, study note, or verified PYQ.\n\n" +
-          "Try specifying a subject or GATE concept (e.g., **LU Decomposition, Eigenvalues, BCNF, Deadlocks, TLB EMAT, Pipelining, Dijkstra, Context-Free Languages, or TCP Congestion Control**).",
+          "### Clarification Needed — Low Retrieval Confidence\n\n" +
+          "I could not find a sufficiently reliable **GATE 2027 CSE (CS)** syllabus note, study concept, or verified PYQ " +
+          `matching your query (highest match score: \`${Math.round(topMatchScore * 100)}%\`).\n\n` +
+          "Please clarify the **subject and concept** (e.g., **LU Decomposition, Eigenvalues, BCNF, Deadlocks, TLB EMAT, Pipelining, Dijkstra, Context-Free Languages, or TCP Congestion Control**) or paste the complete problem statement.",
         provider: "relevance_guard",
         model: "domain-scope-check",
         embedding_backend: embeddingBackend,
+        explanation_origin: "low_confidence_guard",
+        low_confidence: true,
+        confidence_score: Number(topMatchScore.toFixed(4)),
         mode,
         hints: [],
         misconceptions: [],
@@ -987,7 +1335,6 @@ export async function askAiTutor({
       );
     }
 
-    const topNote = matchedNotes[0] || null;
     const topQ = mergedQuestions[0] || null;
 
     const hints = [
@@ -1133,6 +1480,12 @@ export async function askAiTutor({
       provider: usedProvider,
       model: usedModel,
       embedding_backend: embeddingBackend,
+      explanation_origin:
+        usedProvider === "groq" || usedProvider === "openai"
+          ? "ai_generated_from_verified_context"
+          : "grounded_verified_template",
+      low_confidence: false,
+      confidence_score: Number(topMatchScore.toFixed(4)),
       mode,
       hints,
       misconceptions,
@@ -1255,6 +1608,42 @@ export async function generateStudyPlanFromMl({
     );
     return { ...res, fallback: false };
   } catch {
+    const isPlanTopicEligible = (subj, tName) => {
+      const sLow = String(subj || "").trim().toLowerCase();
+      const tRaw = String(tName || "").trim();
+      if (!sLow || !tRaw) return false;
+      if (sLow.includes("legacy") || sLow.includes("out of gate")) return false;
+      if (sLow === "engineering mathematics" && OUT_OF_SYLLABUS_LA_SUBTOPICS.has(tRaw)) return false;
+      return true;
+    };
+    const confAccMap = {
+      beginner: 30,
+      weak: 30,
+      moderate: 55,
+      medium: 55,
+      strong: 82,
+      confident: 82,
+    };
+    const confMapLower = Object.fromEntries(
+      Object.entries(subjectConfidence || {}).map(([k, v]) => [String(k).toLowerCase(), String(v || "moderate").toLowerCase()])
+    );
+    const prioSet = new Set(prioritySubjects.map((s) => String(s).toLowerCase()));
+    const resolvedStrategy =
+      !strategy || String(strategy).toLowerCase() === "auto"
+        ? prioSet.size > 0
+          ? "interest_first"
+          : "max_marks"
+        : String(strategy).toLowerCase();
+
+    const getSylStatus = (subj, tName) =>
+      syllabusStatusMap[`${subj}::${tName}`.toLowerCase()] ||
+      syllabusStatusMap[String(tName || "").toLowerCase()] ||
+      "Not Started";
+    const getMistakeCount = (subj, tName) =>
+      mistakeCountMap[`${subj}::${tName}`.toLowerCase()] ||
+      mistakeCountMap[String(tName || "").toLowerCase()] ||
+      0;
+
     const fallbackDefaults = [
       { subject: "General Aptitude", topic: "Quantitative Aptitude", accuracy: 55, avg_marks: 5.38, appearance_pct: 100 },
       { subject: "Compiler Design", topic: "Lexical analysis, parsing, syntax-directed translation", accuracy: 50, avg_marks: 4.12, appearance_pct: 100 },
@@ -1263,54 +1652,145 @@ export async function generateStudyPlanFromMl({
       { subject: "Computer Organization and Architecture", topic: "Memory interfacing and hierarchy: performance, cache memory mapping", accuracy: 50, avg_marks: 3.5, appearance_pct: 87.5 },
       { subject: "Programming and Data Structures", topic: "Trees, binary search trees, binary heaps", accuracy: 55, avg_marks: 3.38, appearance_pct: 100 },
     ];
-    const catalog = highYieldCatalog.length ? highYieldCatalog : fallbackDefaults;
-    const weightMap = new Map(catalog.map((c) => [c.topic.toLowerCase(), c]));
-    const weakOnly = (profile.topic_performance || [])
-      .filter((t) => t.accuracy < 75 || (t.incorrect || 0) >= 2)
-      .map((t) => {
+    const catalog = (highYieldCatalog.length ? highYieldCatalog : fallbackDefaults).filter((c) =>
+      isPlanTopicEligible(c.subject, c.subtopic || c.topic)
+    );
+    const weightMap = new Map(catalog.map((c) => [(c.subtopic || c.topic || "").toLowerCase(), c]));
+    const weakOnly = [];
+    const seen = new Set();
+
+    for (const t of profile.topic_performance || []) {
+      if (!isPlanTopicEligible(t.subject, t.topic)) continue;
+      const sylStat = getSylStatus(t.subject, t.topic);
+      const mCnt = getMistakeCount(t.subject, t.topic);
+      // Respect completed syllabus topics unless unresolved mistakes exist
+      if (sylStat === "Completed" && mCnt === 0) continue;
+      if (t.accuracy < 75 || (t.incorrect || 0) >= 2 || mCnt > 0 || sylStat === "Revision Required") {
         const w = weightMap.get((t.topic || "").toLowerCase());
         const avgM = w?.avg_marks || 1.8;
         const appPct = w?.appearance_pct || 70;
         const potential = Number((avgM * (appPct / 100) * Math.max(0.25, 1 - t.accuracy / 100)).toFixed(2));
-        return { ...t, avg_marks: avgM, appearance_pct: appPct, potential_gain: potential };
-      });
-    const seen = new Set(weakOnly.map((w) => (w.topic || "").toLowerCase()));
+        const key = `${t.subject}::${t.topic}`.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          weakOnly.push({
+            ...t,
+            attempted: true,
+            syllabus_status: sylStat,
+            mistake_count: mCnt,
+            avg_marks: avgM,
+            appearance_pct: appPct,
+            potential_gain: potential,
+            roi_score: potential + 0.9 * Math.min(mCnt, 4) + (sylStat === "Revision Required" ? 1.2 : 0),
+          });
+        }
+      }
+    }
+
     const strong = new Set(
       (profile.topic_performance || [])
         .filter((t) => t.accuracy >= 75 && (t.incorrect || 0) < 2)
-        .map((t) => (t.topic || "").toLowerCase())
+        .map((t) => `${t.subject}::${t.topic}`.toLowerCase())
     );
     for (const c of catalog) {
-      if (weakOnly.length >= 8) break;
-      const k = c.topic.toLowerCase();
-      if (!seen.has(k) && !strong.has(k)) {
-        const acc = c.accuracy ?? 54;
-        const potential = Number(((c.avg_marks || 2.5) * ((c.appearance_pct || 85) / 100) * (1 - acc / 100)).toFixed(2));
+      if (weakOnly.length >= 16) break;
+      const tName = c.subtopic || c.topic;
+      const k = `${c.subject}::${tName}`.toLowerCase();
+      const sylStat = getSylStatus(c.subject, tName);
+      const mCnt = getMistakeCount(c.subject, tName);
+      const confLvl = confMapLower[String(c.subject || "").toLowerCase()] || "moderate";
+      // Respect completed syllabus & strong non-priority subjects
+      if (sylStat === "Completed" && mCnt === 0) continue;
+      if (
+        (confLvl === "strong" || confLvl === "confident") &&
+        !prioSet.has(String(c.subject || "").toLowerCase()) &&
+        mCnt === 0 &&
+        sylStat !== "Revision Required"
+      ) {
+        continue;
+      }
+      if (!seen.has(k) && (!strong.has(k) || mCnt > 0 || sylStat === "Revision Required")) {
+        const weightPriorAcc = confAccMap[confLvl] ?? 54;
+        const potential = Number(((c.avg_marks || 2.5) * ((c.appearance_pct || 85) / 100) * (1 - weightPriorAcc / 100)).toFixed(2));
         weakOnly.push({
           subject: c.subject,
-          topic: c.topic,
-          accuracy: acc,
+          topic: tName,
+          accuracy: null,
+          attempted: false,
+          syllabus_status: sylStat,
+          mistake_count: mCnt,
+          confidence: confLvl,
           avg_marks: c.avg_marks || 2.5,
           appearance_pct: c.appearance_pct || 85,
           potential_gain: potential,
+          roi_score: potential + 0.9 * Math.min(mCnt, 4) + (sylStat === "Revision Required" ? 1.2 : 0),
         });
         seen.add(k);
       }
     }
-    const prioSet = new Set(prioritySubjects.map((s) => s.toLowerCase()));
-    const targetCount = Math.max(3, Math.min(10, Math.floor((days * dailyMinutes * 0.78) / 110)));
+
+    const targetCount = Math.max(3, Math.min(12, Math.floor((days * dailyMinutes * 0.78) / 110)));
     const weakTopics = weakOnly
       .sort((a, b) => {
-        const pa = prioSet.has((a.subject || "").toLowerCase()) ? 1 : 0;
-        const pb = prioSet.has((b.subject || "").toLowerCase()) ? 1 : 0;
-        if (pa !== pb) return pb - pa;
-        return (b.potential_gain || 0) - (a.potential_gain || 0);
+        if (resolvedStrategy === "weakest_first") {
+          const accA = a.accuracy ?? confAccMap[a.confidence] ?? 55;
+          const accB = b.accuracy ?? confAccMap[b.confidence] ?? 55;
+          if (accA !== accB) return accA - accB;
+        } else if (resolvedStrategy === "interest_first") {
+          const pa = prioSet.has((a.subject || "").toLowerCase()) ? 1 : 0;
+          const pb = prioSet.has((b.subject || "").toLowerCase()) ? 1 : 0;
+          if (pa !== pb) return pb - pa;
+        }
+        return (b.roi_score || b.potential_gain || 0) - (a.roi_score || a.potential_gain || 0);
       })
       .slice(0, targetCount);
     const today = new Date();
     const blockMins = Math.min(dailyMinutes, dailyMinutes >= 120 ? 45 : dailyMinutes >= 90 ? 40 : 35);
     const secondMins = Math.min(dailyMinutes - blockMins, 35);
+    const SR_STAGES = [
+      { key: "INITIAL", label: "Initial Learning & Guided PYQs", type: "CONCEPT_REVIEW", diff: "Easy", waitDays: 0 },
+      { key: "DAY_1", label: "Day 1 Revision (Timed Drill)", type: "TIMED_DRILL", diff: "Medium", waitDays: 1 },
+      { key: "DAY_3", label: "Day 3 Revision (Mixed PYQs)", type: "SPACED_REVISION", diff: "Medium", waitDays: 2 },
+      { key: "DAY_7", label: "Day 7 Revision (Mixed PYQs)", type: "SPACED_REVISION", diff: "Hard", waitDays: 4 },
+      { key: "DAY_15", label: "Day 15 Revision (Mixed PYQs)", type: "SPACED_REVISION", diff: "Hard", waitDays: 8 },
+      { key: "DAY_30", label: "Day 30 Revision (Retention Check)", type: "SPACED_REVISION", diff: "Hard", waitDays: 15 },
+    ];
+    const topicProgress = weakTopics.map((t) => ({ topic: t, stageIdx: 0, nextDay: 1 }));
     const tasks = [];
+    const buildTopicReason = (t, isRevision = false) => {
+      const mCnt = mistakeCountMap[(t.topic || "").toLowerCase()] || 0;
+      const mPart = mCnt ? `, ${mCnt} mistake(s)` : "";
+      if (isRevision) return `Spaced repetition recall to lock formula retention${mPart}`;
+      if (t.attempted && t.accuracy != null) return `Weak topic (${Math.round(t.accuracy)}% acc${mPart})`;
+      return `Unattempted high-yield topic (~${t.avg_marks || 2.5}M avg in GATE${mPart})`;
+    };
+    const pickNextTask = (dayNum, usedTopics, preferRevision = false) => {
+      const dueRevisions = topicProgress
+        .filter((tp) => tp.stageIdx > 0 && tp.stageIdx < SR_STAGES.length && tp.nextDay <= dayNum && !usedTopics.has(tp.topic.topic))
+        .sort((a, b) => a.nextDay - b.nextDay || (b.topic.potential_gain || 0) - (a.topic.potential_gain || 0));
+      const unstarted = topicProgress
+        .filter((tp) => tp.stageIdx === 0 && !usedTopics.has(tp.topic.topic));
+
+      let chosen = null;
+      if (preferRevision && dueRevisions.length > 0) chosen = dueRevisions[0];
+      else if (!preferRevision && unstarted.length > 0) chosen = unstarted[0];
+      else if (dueRevisions.length > 0) chosen = dueRevisions[0];
+      else if (unstarted.length > 0) chosen = unstarted[0];
+      else {
+        const anyRev = topicProgress
+          .filter((tp) => tp.stageIdx > 0 && !usedTopics.has(tp.topic.topic))
+          .sort((a, b) => a.nextDay - b.nextDay)[0];
+        chosen = anyRev || null;
+      }
+      if (!chosen) return null;
+      const stIdx = Math.min(chosen.stageIdx, SR_STAGES.length - 1);
+      const st = SR_STAGES[stIdx];
+      usedTopics.add(chosen.topic.topic);
+      const nextIdx = Math.min(stIdx + 1, SR_STAGES.length - 1);
+      chosen.stageIdx = nextIdx;
+      chosen.nextDay = dayNum + SR_STAGES[nextIdx].waitDays;
+      return { tp: chosen, st, isRevision: stIdx > 0 };
+    };
     for (let d = 1; d <= days; d++) {
       if (((d - 1) % 7) >= studyDaysPerWeek) continue;
       const dt = new Date(today.getTime() + (d - 1) * 86400000).toISOString().slice(0, 10);
@@ -1321,12 +1801,14 @@ export async function generateStudyPlanFromMl({
           scheduled_date: dt,
           subject: "All Subjects",
           topic: "Cumulative Mock & Error-Log Audit",
-          current_accuracy: 55,
+          current_accuracy: null,
           avg_marks: Number(weakTopics.reduce((a, w) => a + (w.avg_marks || 0), 0).toFixed(1)),
           appearance_pct: 100,
           potential_gain: Number(weakTopics.reduce((a, w) => a + (w.potential_gain || 0), 0).toFixed(1)),
           activity_type: "MOCK_CHECKPOINT",
+          revision_stage: "MOCK",
           title: `Day ${d} Checkpoint: Timed Mock & Error-Log Audit`,
+          reason: "Scheduled mock checkpoint to benchmark speed, accuracy, and negative-marking control.",
           target_difficulty: "Medium",
           estimated_minutes: Math.min(90, dailyMinutes),
           recommended_questions: [],
@@ -1334,60 +1816,222 @@ export async function generateStudyPlanFromMl({
         });
         continue;
       }
-      const t1 = weakTopics[(d - 1) % weakTopics.length];
-      tasks.push({
-        task_id: `day${d}_fallback_1`,
-        day: d,
-        scheduled_date: dt,
-        subject: t1.subject,
-        topic: t1.topic,
-        current_accuracy: t1.accuracy,
-        avg_marks: t1.avg_marks || 0,
-        appearance_pct: t1.appearance_pct || 0,
-        potential_gain: t1.potential_gain || 0,
-        activity_type: d % 2 === 1 ? "CONCEPT_REVIEW" : "TIMED_DRILL",
-        revision_stage: d % 2 === 1 ? "INITIAL" : "DAY_1",
-        title: `${t1.topic}: ${d % 2 === 1 ? "Initial Learning & Guided PYQs" : "Day 1 Revision (Timed Drill)"}`,
-        reason: `Weak/high-yield topic (${Math.round(t1.accuracy || 50)}% acc${mistakeCountMap[(t1.topic || "").toLowerCase()] ? `, ${mistakeCountMap[(t1.topic || "").toLowerCase()]} mistakes` : ""})`,
-        mistake_count: mistakeCountMap[(t1.topic || "").toLowerCase()] || 0,
-        target_difficulty: d <= 4 ? "Easy" : "Medium",
-        estimated_minutes: blockMins,
-        recommended_questions: [],
-        completed: false,
-      });
-      if (secondMins >= 25 && weakTopics.length > 1) {
-        const t2 = weakTopics[d % weakTopics.length];
+      const usedToday = new Set();
+      const firstPick = pickNextTask(d, usedToday, false);
+      if (firstPick) {
+        const t1 = firstPick.tp.topic;
         tasks.push({
-          task_id: `day${d}_fallback_2`,
+          task_id: `day${d}_fallback_1`,
           day: d,
           scheduled_date: dt,
-          subject: t2.subject,
-          topic: t2.topic,
-          current_accuracy: t2.accuracy,
-          avg_marks: t2.avg_marks || 0,
-          appearance_pct: t2.appearance_pct || 0,
-          potential_gain: t2.potential_gain || 0,
-          activity_type: "SPACED_REVISION",
-          revision_stage: d >= 15 ? "DAY_15" : d >= 7 ? "DAY_7" : "DAY_3",
-          title: `${t2.topic}: Day ${d >= 15 ? 15 : d >= 7 ? 7 : 3} Revision (Mixed PYQs)`,
-          reason: "Spaced repetition recall to lock formula retention",
-          mistake_count: mistakeCountMap[(t2.topic || "").toLowerCase()] || 0,
-          target_difficulty: "Hard",
-          estimated_minutes: secondMins,
+          subject: t1.subject,
+          topic: t1.topic,
+          current_accuracy: t1.accuracy,
+          avg_marks: t1.avg_marks || 0,
+          appearance_pct: t1.appearance_pct || 0,
+          potential_gain: t1.potential_gain || 0,
+          activity_type: firstPick.st.type,
+          revision_stage: firstPick.st.key,
+          title: `${t1.topic}: ${firstPick.st.label}`,
+          reason: buildTopicReason(t1, firstPick.isRevision),
+          mistake_count: mistakeCountMap[(t1.topic || "").toLowerCase()] || 0,
+          target_difficulty: firstPick.st.diff,
+          estimated_minutes: blockMins,
           recommended_questions: [],
           completed: false,
         });
       }
+      if (secondMins >= 25 && weakTopics.length > 1) {
+        const secondPick = pickNextTask(d, usedToday, true);
+        if (secondPick) {
+          const t2 = secondPick.tp.topic;
+          tasks.push({
+            task_id: `day${d}_fallback_2`,
+            day: d,
+            scheduled_date: dt,
+            subject: t2.subject,
+            topic: t2.topic,
+            current_accuracy: t2.accuracy,
+            avg_marks: t2.avg_marks || 0,
+            appearance_pct: t2.appearance_pct || 0,
+            potential_gain: t2.potential_gain || 0,
+            activity_type: secondPick.st.type,
+            revision_stage: secondPick.st.key,
+            title: `${t2.topic}: ${secondPick.st.label}`,
+            reason: buildTopicReason(t2, secondPick.isRevision),
+            mistake_count: mistakeCountMap[(t2.topic || "").toLowerCase()] || 0,
+            target_difficulty: secondPick.st.diff,
+            estimated_minutes: secondMins,
+            recommended_questions: [],
+            completed: false,
+          });
+        }
+      }
+    }
+    const dayTotals = new Map();
+    const dayCounts = new Map();
+    for (const t of tasks) {
+      dayTotals.set(t.day, (dayTotals.get(t.day) || 0) + (t.estimated_minutes || 0));
+      dayCounts.set(t.day, (dayCounts.get(t.day) || 0) + 1);
     }
     return {
       duration_days: days,
       daily_minutes: dailyMinutes,
+      strategy_used: resolvedStrategy,
+      priority_subjects: prioritySubjects,
+      subject_confidence: subjectConfidence,
       weak_topics: weakTopics,
       estimated_marks_coverage: Number(weakTopics.reduce((a, w) => a + (w.avg_marks || 0), 0).toFixed(1)),
       expected_score_boost: Number(weakTopics.reduce((a, w) => a + (w.potential_gain || 0), 0).toFixed(1)),
+      max_daily_minutes_scheduled: dayTotals.size ? Math.max(...dayTotals.values()) : 0,
+      max_topics_per_day: dayCounts.size ? Math.max(...dayCounts.values()) : 0,
+      roadmap_phases: [],
       total_tasks: tasks.length,
       tasks,
       fallback: true,
     };
   }
+}
+
+/**
+ * Generates contextual, non-duplicate, non-generic personalized recommendations combining:
+ * weak topics, recent/repeated mistakes, low coverage, syllabus status, attempted time, and mock performance.
+ */
+export async function buildPersonalizedRecommendations(userId, stream = "CS") {
+  const [profile, syllabusData, mistakeData, recentMocks] = await Promise.all([
+    buildStudentMlProfile(userId),
+    computeStudentSyllabusProgress(userId, stream).catch(() => null),
+    getMistakeNotebookData(userId, { stream, status: "unresolved" }).catch(() => null),
+    TestAttempt.find({
+      userId,
+      mode: { $in: ["FULL_MOCK", "PYQ_PAPER"] },
+      status: { $in: ["SUBMITTED", "AUTO_SUBMITTED"] },
+    })
+      .sort({ submittedAt: -1 })
+      .limit(3)
+      .select("summary.marksObtained summary.maxMarks summary.accuracy submittedAt title")
+      .lean(),
+  ]);
+
+  const statusMap = new Map();
+  const notStartedHighYield = [];
+  for (const s of syllabusData?.subjects || []) {
+    for (const t of s.topics || []) {
+      for (const sb of t.subtopics || []) {
+        const key = `${s.subject}::${sb.subtopic}`.toLowerCase();
+        statusMap.set(key, sb.status);
+        statusMap.set(String(sb.subtopic || "").toLowerCase(), sb.status);
+        if (sb.status === "Not Started" && notStartedHighYield.length < 4) {
+          notStartedHighYield.push({ subject: s.subject, topic: sb.subtopic });
+        }
+      }
+    }
+  }
+
+  const actions = [];
+  const seenKeys = new Set();
+  const pushAction = (item) => {
+    const key = `${item.category}::${item.subject}::${item.topic}`.toLowerCase();
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    actions.push(item);
+  };
+
+  // 1. Repeated / unresolved mistakes from Mistake Notebook
+  const mistakeTopics = [...(mistakeData?.stats?.byTopic || [])]
+    .filter((m) => (m.unresolved || m.count || 0) > 0)
+    .sort((a, b) => (b.unresolved || b.count || 0) - (a.unresolved || a.count || 0));
+  for (const m of mistakeTopics.slice(0, 2)) {
+    const cnt = m.unresolved || m.count || 0;
+    pushAction({
+      category: "mistake_revision",
+      priority: "HIGH",
+      subject: m.subject || "GATE CSE",
+      topic: m.topic || m.subtopic || "Core Concept",
+      reason: `You have ${cnt} unresolved mistake${cnt > 1 ? "s" : ""} logged here in your Mistake Notebook.`,
+      nextAction: `Open Mistake Notebook, review the error tags for ${m.topic || m.subtopic}, and re-attempt them in Practice Mode.`,
+    });
+  }
+
+  // 2. Weak topics (with accuracy & sample count; skip Completed unless mistakes exist)
+  const weakTopics = [...(profile.topic_performance || [])]
+    .filter((t) => {
+      const st = statusMap.get(`${t.subject}::${t.topic}`.toLowerCase()) || statusMap.get(String(t.topic || "").toLowerCase());
+      if (st === "Completed" && (t.incorrect || 0) === 0) return false;
+      return t.attempts >= 2 && t.accuracy < 65;
+    })
+    .sort((a, b) => a.accuracy - b.accuracy || b.incorrect - a.incorrect);
+  for (const w of weakTopics.slice(0, 3)) {
+    pushAction({
+      category: "weak_topic",
+      priority: "HIGH",
+      subject: w.subject,
+      topic: w.topic,
+      reason: `Accuracy is ${w.accuracy}% across ${w.attempts} attempted questions (${w.incorrect} incorrect).`,
+      nextAction: `Run a 10-question Easy-to-Medium adaptive drill on ${w.topic} and review step-by-step derivations.`,
+    });
+  }
+
+  // 3. Pacing signal based strictly on attempted question response time
+  if (profile.attempted_timing_count >= 5) {
+    if (profile.avg_response_time > 140) {
+      pushAction({
+        category: "time_management",
+        priority: "MEDIUM",
+        subject: weakTopics[0]?.subject || "All CS Subjects",
+        topic: weakTopics[0]?.topic || "Timed Solving Speed",
+        reason: `Average time on attempted questions is ${profile.avg_response_time}s (above the 120s GATE pace target).`,
+        nextAction: "Attempt a timed 15-question drill aiming for under 110 seconds per 1-mark MCQ.",
+      });
+    } else if (profile.avg_response_time < 22 && profile.prev_accuracy < 0.6) {
+      pushAction({
+        category: "accuracy_pacing",
+        priority: "MEDIUM",
+        subject: weakTopics[0]?.subject || "All CS Subjects",
+        topic: weakTopics[0]?.topic || "Avoid Rushed Guessing",
+        reason: `Average time is ${profile.avg_response_time}s with ${Math.round(profile.prev_accuracy * 100)}% accuracy, suggesting rushed guesses costing negative marks.`,
+        nextAction: "Pause to eliminate two distractors before locking MCQ choices in your next practice set.",
+      });
+    }
+  }
+
+  // 4. Recent mock-test signal
+  if (recentMocks.length > 0) {
+    const latest = recentMocks[0];
+    const marksObt = Number(latest.summary?.marksObtained ?? 0);
+    const maxM = Number(latest.summary?.maxMarks ?? 100);
+    const pct = maxM > 0 ? Math.round((marksObt / maxM) * 100) : null;
+    pushAction({
+      category: "mock_review",
+      priority: pct !== null && pct < 45 ? "HIGH" : "MEDIUM",
+      subject: "Full Mock",
+      topic: latest.title || "Latest Full-Length Mock",
+      reason: `Latest mock score: ${marksObt}/${maxM}${pct !== null ? ` (${pct}%)` : ""}, accuracy ${latest.summary?.accuracy ?? 0}%.`,
+      nextAction: "Review every incorrect and skipped question from your latest mock and tag conceptual vs silly errors.",
+    });
+  } else if (profile.total_attempts >= 2) {
+    pushAction({
+      category: "mock_benchmark",
+      priority: "MEDIUM",
+      subject: "Full Mock",
+      topic: "GATE 2027 Baseline Full Mock",
+      reason: `You have completed ${profile.total_attempts} practice/topic test(s) but no full-length 65-question mock yet.`,
+      nextAction: "Schedule one timed 65-question GATE CS mock to calibrate real exam stamina and subject coverage.",
+    });
+  }
+
+  // 5. Low coverage / Not Started syllabus items
+  for (const ns of notStartedHighYield.slice(0, 2)) {
+    if (actions.length >= 6) break;
+    pushAction({
+      category: "syllabus_coverage",
+      priority: "NORMAL",
+      subject: ns.subject,
+      topic: ns.topic,
+      reason: "Marked 'Not Started' in your official GATE 2027 CS syllabus tracker.",
+      nextAction: `Read the concept notes for ${ns.topic} and solve 5 foundational PYQs to start tracking mastery.`,
+    });
+  }
+
+  return { profile, weakTopics, actionItems: actions.slice(0, 6) };
 }

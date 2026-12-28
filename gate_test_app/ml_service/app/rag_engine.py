@@ -22,8 +22,21 @@ from .config import (
     OLLAMA_MODEL,
     OPENAI_API_KEY,
     OPENAI_MODEL,
+    RAG_CORPUS_VERSION,
     SKIP_HF_MODEL,
 )
+
+# Official GATE 2027 CS Linear Algebra exclusions (aligned with Node cs2027SyllabusAllowlist.js)
+OUT_OF_SYLLABUS_LA_SUBTOPICS = {
+    "subspaces",
+    "span",
+    "basis and dimension",
+    "vector spaces",
+    "vector spaces and subspaces",
+    "basis",
+    "dimension",
+}
+OUT_OF_SYLLABUS_LA_PYQ_UIDS = {"2014_CS3|15", "2007_CS|27"}
 
 RAG_VECTORS_PATH = ARTIFACTS_DIR / "rag_vectors.npz"
 RAG_META_PATH = ARTIFACTS_DIR / "rag_meta.json"
@@ -218,12 +231,12 @@ STUDY_NOTES = [
         "kind": "study_note",
         "subject": "Engineering Mathematics",
         "topic": "Linear Algebra",
-        "subtopic": "Subspaces, Span, Basis, Rank & LU Decomposition",
+        "subtopic": "Matrices, Rank, Eigenvalues & LU Decomposition",
         "text": (
-            "GATE CSE Linear Algebra Reference: W is a subspace iff 0 in W and W is closed under addition & scalar multiplication. "
-            "dim(U + V) = dim(U) + dim(V) - dim(U intersect V) (Grassmann's formula). "
-            "Rank-Nullity: rank(A) + nullity(A) = n. Real symmetric n x n matrix space has dimension n(n+1)/2; skew-symmetric has n(n-1)/2. "
-            "Doolittle LU has L_ii = 1; det(A) = prod(U_ii) without row swaps."
+            "GATE 2027 CS Linear Algebra Reference: System Ax = b is consistent iff rank(A) = rank([A|b]); unique solution iff rank(A) = n. "
+            "Eigenvalues satisfy det(A - lambda*I) = 0; sum of eigenvalues = trace(A) and product = det(A). "
+            "Cayley-Hamilton theorem states every square matrix satisfies its own characteristic equation. "
+            "Doolittle LU sets L_ii = 1 and Crout LU sets U_ii = 1; det(A) = prod(L_ii)*prod(U_ii) without row swaps."
         ),
     },
 ]
@@ -343,7 +356,7 @@ def _smart_truncate(text: str, limit: int) -> str:
     # Avoid cutting inside an open LaTeX $...$ span or \command
     if cut.count("$") % 2 != 0:
         last_dollar = cut.rfind("$")
-        if last_dollar > limit // 2:
+        if last_dollar >= 0:
             cut = cut[:last_dollar]
     cut = re.sub(r"\\[a-zA-Z]*$", "", cut).rstrip()
     space_idx = cut.rfind(" ")
@@ -357,18 +370,67 @@ def _is_legacy_subject(subject: str) -> bool:
     return "legacy" in s or "out of gate" in s or "removed from gate" in s
 
 
+def _is_cs2027_eligible_record(subject: str, topic: str = "", subtopic: str = "", uid: str = "") -> bool:
+    if _is_legacy_subject(subject):
+        return False
+    if uid and uid in OUT_OF_SYLLABUS_LA_PYQ_UIDS:
+        return False
+    if (subject or "").strip().lower() == "engineering mathematics" and (topic or "").strip().lower() == "linear algebra":
+        if (subtopic or "").strip().lower() in OUT_OF_SYLLABUS_LA_SUBTOPICS:
+            return False
+    return True
+
+
+def _normalized_stem_fingerprint(text: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+    return " ".join(cleaned.split()[:22])
+
+
+def _is_near_duplicate(cand_fp: str, seen_fps: list[str]) -> bool:
+    if not cand_fp:
+        return False
+    c_tokens = set(cand_fp.split())
+    if len(c_tokens) < 6:
+        return False
+    for prev_fp in seen_fps:
+        if cand_fp == prev_fp:
+            return True
+        p_tokens = set(prev_fp.split())
+        if not p_tokens:
+            continue
+        overlap = len(c_tokens & p_tokens) / max(1, min(len(c_tokens), len(p_tokens)))
+        if overlap >= 0.88:
+            return True
+    return False
+
+
+def _source_classification(rec: dict[str, Any]) -> str:
+    if rec.get("kind") == "study_note":
+        return "VERIFIED_STUDY_NOTE"
+    st = str(rec.get("source_type") or "PYQ").upper()
+    if st == "PYQ" and rec.get("year"):
+        return "VERIFIED_OFFICIAL_PYQ"
+    if st in ("MANUAL_VERIFIED", "CURATED"):
+        return "VERIFIED_CURATED_PRACTICE"
+    return "VERIFIED_QUESTION_BANK"
+
+
 def load_questions_corpus(questions_json: Path | None = None) -> list[dict[str, Any]]:
-    """Load verified in-syllabus GATE CSE questions from MongoDB (if configured) or local questions_web.json."""
+    """Load verified in-syllabus GATE 2027 CSE questions from MongoDB (if configured) or local questions_web.json."""
     docs: list[dict[str, Any]] = []
     if MONGODB_URI:
         try:
             from pymongo import MongoClient
+            from urllib.parse import urlparse
 
             client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=3000)
-            db = client["gateprep"]
+            parsed_db = (urlparse(MONGODB_URI).path or "").lstrip("/").split("?")[0].strip()
+            db = client[parsed_db or "gateprep"]
             cursor = db["questions"].find(
                 {
                     "isValidated": True,
+                    "streams": "CS",
+                    "csSyllabusEligible": {"$ne": False},
                     "subject": {"$not": re.compile(r"out of gate|removed from gate|legacy", re.I)},
                 },
                 {
@@ -390,7 +452,10 @@ def load_questions_corpus(questions_json: Path | None = None) -> list[dict[str, 
             )
             for row in cursor:
                 subj = row.get("subject", "")
-                if _is_legacy_subject(subj):
+                top_val = row.get("topic", "")
+                sub_val = row.get("subtopic", "")
+                uid_val = row.get("uid", "")
+                if not _is_cs2027_eligible_record(subj, top_val, sub_val, uid_val):
                     continue
                 opts = row.get("options") or {}
                 opts_summary = " | ".join(
@@ -427,7 +492,10 @@ def load_questions_corpus(questions_json: Path | None = None) -> list[dict[str, 
             raw = json.loads(path.read_text(encoding="utf-8"))
             for row in raw.get("questions", []):
                 subj = row.get("subject", "")
-                if _is_legacy_subject(subj):
+                top_val = row.get("topic", "")
+                sub_val = row.get("subtopic", "")
+                uid_val = row.get("uid", "")
+                if not _is_cs2027_eligible_record(subj, top_val, sub_val, uid_val):
                     continue
                 marks = 2 if row.get("marks") == 2 else 1
                 qtype = row.get("qtype", "MCQ")
@@ -526,6 +594,7 @@ def build_rag_index(questions_json: Path | None = None, force_tfidf: bool = Fals
 
     meta_payload = {
         "backend": backend_used,
+        "corpus_version": RAG_CORPUS_VERSION,
         "total_documents": len(all_records),
         "question_count": len(corpus_docs),
         "study_note_count": len(STUDY_NOTES),
@@ -534,6 +603,7 @@ def build_rag_index(questions_json: Path | None = None, force_tfidf: bool = Fals
     RAG_META_PATH.write_text(json.dumps(meta_payload, ensure_ascii=False), encoding="utf-8")
     return {
         "backend": backend_used,
+        "corpus_version": RAG_CORPUS_VERSION,
         "total_documents": len(all_records),
         "question_count": len(corpus_docs),
         "study_note_count": len(STUDY_NOTES),
@@ -558,7 +628,11 @@ class GateRagEngine:
             meta = json.loads(RAG_META_PATH.read_text(encoding="utf-8"))
             note_uids = {r.get("uid") for r in meta.get("records", []) if r.get("kind") == "study_note"}
             expected_uids = {n["uid"] for n in STUDY_NOTES}
-            if meta.get("study_note_count") != len(STUDY_NOTES) or not expected_uids.issubset(note_uids):
+            if (
+                meta.get("study_note_count") != len(STUDY_NOTES)
+                or not expected_uids.issubset(note_uids)
+                or meta.get("corpus_version") != RAG_CORPUS_VERSION
+            ):
                 needs_rebuild = True
         if needs_rebuild:
             build_rag_index(force_tfidf=bool(SKIP_HF_MODEL))
@@ -598,6 +672,7 @@ class GateRagEngine:
         only_questions: bool = False,
         only_notes: bool = False,
         stream: str | None = None,
+        exclude_uids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         if not query.strip() or not self.records:
             return []
@@ -643,10 +718,21 @@ class GateRagEngine:
         results: list[dict[str, Any]] = []
         subj_filter = (subject or "").strip().lower()
         stream_filter = "CS"
+        excluded_set = set(exclude_uids or [])
+        seen_uids: set[str] = set()
+        seen_fps: list[str] = []
 
         for idx in ranked_indices:
             rec = self.records[int(idx)]
-            if _is_legacy_subject(rec.get("subject", "")):
+            rec_uid = str(rec.get("uid", ""))
+            if rec_uid in excluded_set or rec_uid in seen_uids:
+                continue
+            if not _is_cs2027_eligible_record(
+                rec.get("subject", ""),
+                rec.get("topic", ""),
+                rec.get("subtopic", ""),
+                rec_uid,
+            ):
                 continue
             if only_questions and rec.get("kind") != "question":
                 continue
@@ -659,7 +745,21 @@ class GateRagEngine:
             if subj_filter and rec.get("subject", "").lower() != subj_filter:
                 continue
             sim = float(boosted_scores[int(idx)])
-            results.append({**rec, "similarity": round(min(0.99, max(0.0, sim)), 4)})
+            if sim <= 0.001:
+                continue
+            fp = _normalized_stem_fingerprint(rec.get("stem_text") or rec.get("text") or "")
+            if rec.get("kind") == "question" and _is_near_duplicate(fp, seen_fps):
+                continue
+            seen_uids.add(rec_uid)
+            if fp:
+                seen_fps.append(fp)
+            results.append(
+                {
+                    **rec,
+                    "source_classification": _source_classification(rec),
+                    "similarity": round(min(0.99, max(0.0, sim)), 4),
+                }
+            )
             if len(results) >= top_k:
                 break
 
@@ -1111,6 +1211,7 @@ class GateRagEngine:
         stream: str = "CS",
         student_context: dict[str, Any] | None = None,
         user_wrong_answer: str | None = None,
+        exclude_uids: list[str] | None = None,
     ) -> dict[str, Any]:
         q_lower_req = (question or "").lower()
         is_adaptive_req = any(k in q_lower_req for k in ("15-question", "15 question", "adaptive drill", "difficulty distribution"))
@@ -1118,25 +1219,39 @@ class GateRagEngine:
         search_top_k = max(top_k, 40) if is_adaptive_req else top_k
 
         search_query = " ".join(x for x in [subject or "", topic or "", question] if x).strip()
-        retrieved_notes = self._pick_relevant_notes(search_query, subject, [], limit=1)
+        retrieved_notes = [
+            {**n, "source_classification": "VERIFIED_STUDY_NOTE"}
+            for n in self._pick_relevant_notes(search_query, subject, [], limit=1)
+        ]
         stream = "CS"
-        retrieved_pyqs = self.search(search_query, top_k=search_top_k, subject=subject, only_questions=True, stream=stream)
+        retrieved_pyqs = self.search(
+            search_query,
+            top_k=search_top_k,
+            subject=subject,
+            only_questions=True,
+            stream=stream,
+            exclude_uids=exclude_uids,
+        )
 
-        # Out-of-scope relevance guard covering GATE CSE (CS)
+        # Out-of-scope / low-confidence retrieval guard covering GATE 2027 CSE (CS)
         max_sim = max([r.get("similarity", 0.0) for r in (retrieved_notes + retrieved_pyqs)], default=0.0)
-        min_threshold = 0.30 if self.backend.startswith("sentence-transformers:") else 0.06
-        if not subject and not is_sprint_req and not is_adaptive_req and max_sim < min_threshold:
+        min_threshold = 0.30 if self.backend.startswith("sentence-transformers:") else 0.14
+        if not subject and not is_sprint_req and not is_adaptive_req and (not (retrieved_notes or retrieved_pyqs) or max_sim < min_threshold):
             return {
                 "answer": (
-                    "### Out of GATE CSE Scope\n\n"
-                    "Your query does not closely match a **GATE CSE (CS)** syllabus topic or reference question "
-                    f"(highest semantic match: `{round(max_sim * 100)}%`).\n\n"
-                    "Try specifying a subject (e.g., **Algorithms, OS, DBMS, CN, TOC, Compiler Design, Digital Logic, COA, "
-                    "Programming and Data Structures, Engineering Mathematics, or General Aptitude**)."
+                    "### Clarification Needed — Low Retrieval Confidence\n\n"
+                    "I could not find a sufficiently reliable **GATE 2027 CSE (CS)** syllabus note or verified question "
+                    f"matching your query (highest match score: `{round(max_sim * 100)}%`).\n\n"
+                    "To avoid giving misleading information, please clarify the **subject and concept** (e.g., **Algorithms, "
+                    "Operating System, Databases, Computer Networks, Theory of Computation, Compiler Design, Digital Logic, "
+                    "COA, Programming & Data Structures, Engineering Mathematics, or General Aptitude**) or paste the full problem statement."
                 ),
                 "provider": "relevance_guard",
                 "model": "domain-scope-check",
                 "embedding_backend": self.backend,
+                "explanation_origin": "low_confidence_guard",
+                "low_confidence": True,
+                "confidence_score": round(float(max_sim), 4),
                 "hints": [],
                 "misconceptions": [],
                 "recommended_topics": [],
@@ -1269,6 +1384,9 @@ class GateRagEngine:
             "provider": provider,
             "model": llm_model,
             "embedding_backend": self.backend,
+            "explanation_origin": "ai_generated_from_verified_context" if provider in ("groq", "openai", "ollama") else "grounded_verified_template",
+            "low_confidence": False,
+            "confidence_score": round(float(max_sim), 4),
             "mode": mode,
             "hints": hints,
             "misconceptions": misconceptions,

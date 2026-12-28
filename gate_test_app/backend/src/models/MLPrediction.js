@@ -30,6 +30,10 @@ const mlPredictionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+export const ML_PREDICTION_TTL_DAYS = 90;
 mlPredictionSchema.index({ userId: 1, createdAt: -1 });
+mlPredictionSchema.index({ userId: 1, subject: 1, topic: 1, createdAt: -1 });
+// Temporary prediction logs expire automatically after 90 days (never affects TestAttempt history/scores)
+mlPredictionSchema.index({ createdAt: 1 }, { expireAfterSeconds: ML_PREDICTION_TTL_DAYS * 86400 });
 
 export const MLPrediction = mongoose.model("MLPrediction", mlPredictionSchema);

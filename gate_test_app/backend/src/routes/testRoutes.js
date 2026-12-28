@@ -13,10 +13,14 @@ import {
   finalizeAttempt,
   isStrictExamMode,
 } from "../services/timerService.js";
-import { gradeItem } from "../services/gradingService.js";
+import { gradeItem, isValidNatInput, STRICT_NAT_REGEX } from "../services/gradingService.js";
 import { selectAdaptiveQuestions } from "../services/mlClientService.js";
 import { getMistakeNotebookData, updateMistakeEntry } from "../services/mistakeService.js";
-import { getActiveHiddenQuestionSets, redactQuestionDoc } from "../services/activeAttemptGuard.js";
+import {
+  getActiveHiddenQuestionSets,
+  redactQuestionDoc,
+  stripSensitiveAnswerFields,
+} from "../services/activeAttemptGuard.js";
 
 const router = express.Router();
 
@@ -46,6 +50,11 @@ router.post("/start", requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid test configuration" });
     }
     const cfg = parsed.data;
+    const natToleranceExplicit =
+      Object.prototype.hasOwnProperty.call(req.body || {}, "natTolerance") &&
+      req.body.natTolerance !== undefined &&
+      req.body.natTolerance !== null;
+
     if (cfg.replacePrevious) {
       const existingActive = await TestAttempt.find({
         userId: req.user._id,
@@ -54,6 +63,22 @@ router.post("/start", requireAuth, async (req, res, next) => {
       const nowClose = new Date();
       for (const ex of existingActive) {
         await finalizeAttempt(ex, "SUBMITTED", nowClose);
+      }
+    } else {
+      const existingSameMode = await TestAttempt.findOne({
+        userId: req.user._id,
+        mode: cfg.mode,
+        status: "IN_PROGRESS",
+      });
+      if (existingSameMode) {
+        const expired = await checkAndEnforceDeadline(existingSameMode, new Date());
+        if (!expired && existingSameMode.status === "IN_PROGRESS") {
+          return res.status(409).json({
+            error: `You already have an active ${cfg.mode} attempt in progress. Resume it or pass replacePrevious: true to replace it.`,
+            activeAttemptId: existingSameMode._id,
+            status: existingSameMode.status,
+          });
+        }
       }
     }
     const isFullMock = cfg.mode === "FULL_MOCK";
@@ -113,6 +138,7 @@ router.post("/start", requireAuth, async (req, res, next) => {
         questionCount: items.length,
         negativeMarkingEnabled: cfg.negativeMarkingEnabled,
         natTolerance: cfg.natTolerance,
+        natToleranceExplicit,
         subjects: [...new Set(items.map((i) => i.subject))],
         topics: cfg.topics,
         subtopics: cfg.subtopics,
@@ -137,17 +163,34 @@ router.post("/start", requireAuth, async (req, res, next) => {
       totalMarks,
     });
   } catch (err) {
+    if (err?.code === 11000) {
+      const existing = await TestAttempt.findOne({
+        userId: req.user._id,
+        mode: req.body?.mode,
+        status: "IN_PROGRESS",
+      }).select("_id status");
+      return res.status(409).json({
+        error: "Another active attempt for this test mode was just started. Please resume it.",
+        activeAttemptId: existing?._id || null,
+      });
+    }
     next(err);
   }
 });
 
-// List user's tests (auto-enforcing deadlines on any stale in-progress exams)
+// List user's tests with optional pagination (auto-enforcing deadlines on any stale in-progress exams)
 router.get("/", requireAuth, async (req, res, next) => {
   try {
-    const attempts = await TestAttempt.find({ userId: req.user._id })
-      .sort({ createdAt: -1 })
-      .select("-detailedResults -items")
-      .limit(100);
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 100));
+    const [attempts, total] = await Promise.all([
+      TestAttempt.find({ userId: req.user._id })
+        .sort({ createdAt: -1 })
+        .select("-detailedResults -items -proctoring.events")
+        .skip((page - 1) * limit)
+        .limit(limit),
+      TestAttempt.countDocuments({ userId: req.user._id }),
+    ]);
 
     const now = new Date();
     for (const att of attempts) {
@@ -162,7 +205,13 @@ router.get("/", requireAuth, async (req, res, next) => {
       }
     }
 
-    res.json({ attempts });
+    res.json({
+      attempts,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    });
   } catch (err) {
     next(err);
   }
@@ -187,14 +236,18 @@ router.get("/active", requireAuth, async (req, res, next) => {
         const answeredCount = (att.items || []).filter(
           (i) => i.status === "ANSWERED" || i.status === "ANSWERED_AND_MARKED"
         ).length;
+        const isPracticeMode = Boolean(att.isPracticeMode) || (att.mode !== "FULL_MOCK" && att.mode !== "PYQ_PAPER");
+        const elapsedSeconds = Math.max(0, Math.floor((now.getTime() - new Date(att.startedAt || att.createdAt).getTime()) / 1000));
         resumable.push({
           _id: att._id,
           title: att.title,
           mode: att.mode,
+          isPracticeMode,
           stream: att.stream,
           startedAt: att.startedAt,
           deadlineAt: att.deadlineAt,
           remainingSeconds,
+          elapsedSeconds,
           questionCount: att.items?.length || 0,
           answeredCount,
           currentQuestionIndex: att.currentQuestionIndex || 0,
@@ -311,8 +364,7 @@ router.get("/:id", requireAuth, async (req, res, next) => {
       const canSeeAnswer = isCompleted || (isPractice && Boolean(it.checked));
       let q = rawQ || null;
       if (q && !canSeeAnswer) {
-        const { answerKey, natMin, natMax, explanationHtml, distractorNotes, ...safeQ } = q;
-        q = safeQ;
+        q = stripSensitiveAnswerFields(q);
       }
       const resObj = isCompleted
         ? resultMap.get(it.order) || null
@@ -369,20 +421,23 @@ router.get("/:id", requireAuth, async (req, res, next) => {
   }
 });
 
-const responseSchema = z.object({
-  order: z.number().int().min(1),
-  status: z.enum(["NOT_ANSWERED", "ANSWERED", "MARKED_FOR_REVIEW", "ANSWERED_AND_MARKED"]),
-  selectedOption: z.enum(["", "A", "B", "C", "D"]).optional().default(""),
-  selectedOptions: z.array(z.enum(["A", "B", "C", "D"])).max(4).optional().default([]),
-  natAnswer: z
-    .string()
-    .max(64)
-    .refine((v) => v === "" || /^[-+]?\d*(?:\.\d*)?$/.test(v.trim()), "Invalid NAT numeric format")
-    .optional()
-    .default(""),
-  timeSpentDelta: z.number().min(0).max(7200).optional().default(0),
-  currentQuestionIndex: z.number().int().min(0).optional(),
-});
+const responseSchema = z
+  .object({
+    order: z.number().int().min(1),
+    status: z.enum(["NOT_ANSWERED", "ANSWERED", "MARKED_FOR_REVIEW", "ANSWERED_AND_MARKED"]),
+    selectedOption: z.enum(["", "A", "B", "C", "D"]).optional().default(""),
+    selectedOptions: z.array(z.enum(["A", "B", "C", "D"])).max(4).optional().default([]),
+    natAnswer: z
+      .string()
+      .max(64)
+      .refine((v) => v.trim() === "" || STRICT_NAT_REGEX.test(v.trim()), "Invalid NAT numeric format")
+      .optional()
+      .default(""),
+    timeSpentDelta: z.number().min(0).max(7200).optional().default(0),
+    currentQuestionIndex: z.number().int().min(0).optional(),
+    clientSeq: z.number().int().min(0).optional(),
+  })
+  .strict();
 
 // Autosave / Save & Next / Clear / Mark for Review endpoint with strict server deadline lock
 router.put("/:id/response", requireAuth, async (req, res, next) => {
@@ -409,12 +464,54 @@ router.put("/:id/response", requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid response payload" });
     }
 
-    const { order, status, selectedOption, selectedOptions, natAnswer, timeSpentDelta, currentQuestionIndex } =
-      parsed.data;
+    const {
+      order,
+      status,
+      selectedOption,
+      selectedOptions,
+      natAnswer,
+      timeSpentDelta,
+      currentQuestionIndex,
+      clientSeq,
+    } = parsed.data;
 
     const item = attempt.items.find((it) => it.order === order);
     if (!item) {
       return res.status(404).json({ error: `Question #${order} not found in this attempt` });
+    }
+
+    // Validate response status & prevent conflicting cross-type answer fields
+    const trimmedNat = natAnswer.trim();
+    const sortedOpts = [...new Set(selectedOptions)].sort();
+    const hasForType =
+      (item.qtype === "MCQ" && /^[A-D]$/.test(selectedOption)) ||
+      (item.qtype === "MSQ" && sortedOpts.length > 0) ||
+      (item.qtype === "NAT" && isValidNatInput(trimmedNat));
+    const hasWrongTypeField =
+      (item.qtype === "MCQ" && (sortedOpts.length > 0 || trimmedNat !== "")) ||
+      (item.qtype === "MSQ" && (selectedOption !== "" || trimmedNat !== "")) ||
+      (item.qtype === "NAT" && (selectedOption !== "" || sortedOpts.length > 0));
+
+    if (hasWrongTypeField) {
+      return res.status(400).json({ error: `Answer payload does not match question type (${item.qtype}).` });
+    }
+    if ((status === "NOT_ANSWERED" || status === "MARKED_FOR_REVIEW") && hasForType) {
+      return res.status(400).json({ error: `Status ${status} cannot include a selected answer.` });
+    }
+    if ((status === "ANSWERED" || status === "ANSWERED_AND_MARKED") && !hasForType) {
+      return res.status(400).json({ error: `Status ${status} requires a valid ${item.qtype} answer.` });
+    }
+
+    // Ignore stale out-of-order asynchronous writes when clientSeq is supplied
+    if (typeof clientSeq === "number" && clientSeq > 0 && Number(item.clientSeq || 0) > clientSeq) {
+      return res.json({
+        saved: true,
+        staleIgnored: true,
+        order,
+        status: item.status,
+        remainingSeconds: Math.max(0, Math.floor((attempt.deadlineAt.getTime() - now.getTime()) / 1000)),
+        serverNow: now,
+      });
     }
 
     // Clamp time delta against total elapsed exam duration to prevent forged analytics inflation
@@ -434,23 +531,43 @@ router.put("/:id/response", requireAuth, async (req, res, next) => {
         }
       : {
           "items.$.status": status,
-          "items.$.selectedOption": selectedOption,
-          "items.$.selectedOptions": [...new Set(selectedOptions)].sort(),
-          "items.$.natAnswer": natAnswer,
+          "items.$.selectedOption": item.qtype === "MCQ" ? selectedOption : "",
+          "items.$.selectedOptions": item.qtype === "MSQ" ? sortedOpts : [],
+          "items.$.natAnswer": item.qtype === "NAT" ? trimmedNat : "",
           "items.$.timeSpentSeconds": nextItemTime,
           "items.$.lastUpdatedAt": now,
+          ...(typeof clientSeq === "number" && clientSeq > 0 ? { "items.$.clientSeq": clientSeq } : {}),
         };
     if (typeof currentQuestionIndex === "number" && currentQuestionIndex < attempt.items.length) {
       updateSet.currentQuestionIndex = currentQuestionIndex;
     }
 
-    const updated = await TestAttempt.findOneAndUpdate(
-      { _id: attempt._id, status: "IN_PROGRESS", "items.order": order },
-      { $set: updateSet },
-      { new: true }
-    );
+    const filterClause = {
+      _id: attempt._id,
+      status: "IN_PROGRESS",
+      items: {
+        $elemMatch: {
+          order,
+          ...(typeof clientSeq === "number" && clientSeq > 0 && !item.checked
+            ? { $or: [{ clientSeq: { $exists: false } }, { clientSeq: { $lte: clientSeq } }] }
+            : {}),
+        },
+      },
+    };
+
+    const updated = await TestAttempt.findOneAndUpdate(filterClause, { $set: updateSet }, { new: true });
     if (!updated) {
       const latest = await TestAttempt.findById(attempt._id);
+      if (latest?.status === "IN_PROGRESS" && typeof clientSeq === "number" && clientSeq > 0) {
+        return res.json({
+          saved: true,
+          staleIgnored: true,
+          order,
+          status: latest.items.find((it) => it.order === order)?.status || status,
+          remainingSeconds: Math.max(0, Math.floor((latest.deadlineAt.getTime() - now.getTime()) / 1000)),
+          serverNow: now,
+        });
+      }
       return res.status(409).json({
         error: "Examination deadline expired or already submitted. Responses are locked.",
         locked: true,
@@ -547,7 +664,7 @@ router.post("/:id/check", requireAuth, async (req, res, next) => {
       q,
       {
         negativeMarkingEnabled: attempt.config?.negativeMarkingEnabled !== false,
-        natTolerance: attempt.config?.natTolerance ?? 0.005,
+        natTolerance: attempt.config?.natToleranceExplicit ? attempt.config.natTolerance : undefined,
       }
     );
 
@@ -622,10 +739,12 @@ router.post("/:id/submit", requireAuth, async (req, res, next) => {
   }
 });
 
-const violationSchema = z.object({
-  type: z.enum(["TAB_SWITCH", "WINDOW_BLUR", "FULLSCREEN_EXIT", "COPY_ATTEMPT"]),
-  detail: z.string().max(200).optional().default(""),
-});
+const violationSchema = z
+  .object({
+    type: z.enum(["TAB_SWITCH", "WINDOW_BLUR", "FULLSCREEN_EXIT", "COPY_ATTEMPT"]),
+    detail: z.string().max(200).optional().default(""),
+  })
+  .strict();
 
 // Log proctoring violation (tab switch / window blur / fullscreen exit) & enforce max-strikes auto-submit
 router.post("/:id/violation", requireAuth, async (req, res, next) => {
@@ -675,13 +794,41 @@ router.post("/:id/violation", requireAuth, async (req, res, next) => {
     const isStrike = type === "TAB_SWITCH" || type === "WINDOW_BLUR" || type === "FULLSCREEN_EXIT";
     const limit = Number(attempt.proctoring?.maxTabSwitches || 3);
 
+    // Server-side 2-second deduplication prevents paired blur + visibilitychange events from double-counting
+    const dedupeCutoff = new Date(now.getTime() - 2000);
+    const hasRecentStrike =
+      isStrike &&
+      (attempt.proctoring?.events || []).some(
+        (ev) =>
+          (ev.type === "TAB_SWITCH" || ev.type === "WINDOW_BLUR" || ev.type === "FULLSCREEN_EXIT") &&
+          ev.timestamp &&
+          new Date(ev.timestamp).getTime() >= dedupeCutoff.getTime()
+      );
+    if (hasRecentStrike) {
+      const curCount = Number(attempt.proctoring?.tabSwitchCount || 0);
+      return res.json({
+        deduplicated: true,
+        locked: false,
+        autoSubmitted: false,
+        status: attempt.status,
+        tabSwitchCount: curCount,
+        maxTabSwitches: limit,
+        remainingWarnings: Math.max(0, limit - curCount),
+      });
+    }
+
     const updated = await TestAttempt.findOneAndUpdate(
       { _id: attempt._id, status: "IN_PROGRESS" },
       {
-        $push: { "proctoring.events": { type, timestamp: now, detail } },
+        $push: {
+          "proctoring.events": {
+            $each: [{ type, timestamp: now, detail }],
+            $slice: -50,
+          },
+        },
         ...(isStrike ? { $inc: { "proctoring.tabSwitchCount": 1 } } : {}),
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!updated) {
@@ -699,7 +846,7 @@ router.post("/:id/violation", requireAuth, async (req, res, next) => {
     const count = Number(updated.proctoring?.tabSwitchCount || 0);
     let autoSubmitted = false;
     if (isStrike && count >= limit) {
-      updated.proctoring.autoSubmittedReason = `Examination auto-submitted after ${count}/${limit} tab-switch or focus-loss violations.`;
+      updated.proctoring.autoSubmittedReason = `Session auto-submitted after ${count}/${limit} browser focus-loss events.`;
       await finalizeAttempt(updated, "AUTO_SUBMITTED", now);
       autoSubmitted = true;
     }

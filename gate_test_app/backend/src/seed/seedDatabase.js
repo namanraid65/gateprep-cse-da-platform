@@ -11,13 +11,24 @@ import { parseNatRanges } from "../services/gradingService.js";
 import { computeNegativeMarks, generateFullMockQuestions, mapQuestionsToAttemptItems } from "../services/testGeneratorService.js";
 import { finalizeAttempt } from "../services/timerService.js";
 import { CURATED_QUESTIONS } from "./curatedCsLinearAlgebra.js";
+import {
+  isQuestionEligibleForCs2027,
+  OUT_OF_SYLLABUS_LA_PYQ_UIDS,
+} from "../services/cs2027SyllabusAllowlist.js";
 
 dotenv.config();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_PATH = path.resolve(__dirname, "../../../data/questions_web.json");
 
-function inferStreams() {
-  return ["CS"];
+function resolveCs2027Eligibility(q) {
+  const eligible = isQuestionEligibleForCs2027(q);
+  if (eligible) {
+    return { streams: ["CS"], csSyllabusEligible: true, eligibilityNote: "" };
+  }
+  const note = OUT_OF_SYLLABUS_LA_PYQ_UIDS.has(q.uid)
+    ? "Out of GATE 2027 CS syllabus (vector spaces, subspaces, span, basis, dimension). Preserved for historical reference."
+    : "Out of GATE 2027 CS official syllabus allowlist. Preserved for historical reference.";
+  return { streams: [], csSyllabusEligible: false, eligibilityNote: note };
 }
 
 function inferDifficulty(q) {
@@ -40,126 +51,205 @@ function extractNatBounds(qtype, answerKey) {
   };
 }
 
-export async function ensureSeeded() {
-  const existingCount = await Question.countDocuments();
-  if (existingCount > 0) {
-    const existingUids = new Set(await Question.distinct("uid"));
-    const missingCurated = CURATED_QUESTIONS.filter((cq) => !existingUids.has(cq.uid)).map((cq, i) => ({
-      ...cq,
-      qOrder: i + 1,
-      isValidated: true,
-      validatedBy: "GATEPrep Subject Panel",
-      negativeMarks: computeNegativeMarks(cq.qtype, cq.marks),
-      natTolerance: 0.01,
-    }));
-    if (missingCurated.length > 0) {
-      await Question.insertMany(missingCurated, { ordered: false });
-      console.log(`[Seed] Added ${missingCurated.length} curated CS practice questions.`);
-    }
+function buildPyqDoc(q) {
+  const { natMin, natMax } = extractNatBounds(q.qtype, q.answer_key);
+  const elig = resolveCs2027Eligibility(q);
+  return {
+    uid: q.uid,
+    ...elig,
+    sourceType: "PYQ",
+    isValidated: true,
+    validatedBy: "Official GATE Key & Audit",
+    year: q.year,
+    session: q.session || "",
+    paperId: q.paper_id,
+    qnum: q.qnum,
+    qOrder: q.q_order || 0,
+    subject: q.subject,
+    topic: q.topic,
+    subtopic: q.subtopic,
+    difficulty: inferDifficulty(q),
+    qtype: q.qtype,
+    marks: q.marks === 2 ? 2 : 1,
+    negativeMarks: computeNegativeMarks(q.qtype, q.marks),
+    stemHtml: q.stem_html,
+    codeHtml: q.code_html || "",
+    tablesHtml: q.tables_html || [],
+    stemImg: q.stem_img || null,
+    options: q.options || {
+      A: { html: "", img: null },
+      B: { html: "", img: null },
+      C: { html: "", img: null },
+      D: { html: "", img: null },
+    },
+    answerKey: String(q.answer_key),
+    natMin,
+    natMax,
+    natTolerance: 0.005,
+    explanationHtml: q.explanation_html,
+  };
+}
 
-    // Remove legacy DA-only curated questions & enforce pure CS-only stream tags across existing DB records
-    await Question.deleteMany({ uid: { $regex: /^CURATED\|DA\|/ } });
-    await Question.updateMany({ streams: "DA" }, { $pull: { streams: "DA" } });
-
-    // Sync upgraded explanations, standardized MTA keys, Token-Ring legacy classification, streams, and calibrated difficulty into existing DBs
-    const needsSync = await Question.countDocuments({
-      $or: [
-        { sourceType: { $in: ["PYQ", "MANUAL_VERIFIED"] }, explanationHtml: { $not: /exp-detailed/ } },
-        { uid: { $in: ["2007_CS|66", "2014_CS1|36"] }, subject: "Computer Networks" },
-        { uid: { $in: ["2012_CS|3", "2012_CS|29", "2012_CS|38", "2012_CS|39", "2012_CS|45", "2012_CS|60"] }, answerKey: "Marks to All" },
-        { streams: { $ne: "CS" } },
-      ],
-    });
-    if (needsSync > 0) {
-      const raw = JSON.parse(fs.readFileSync(DATA_PATH, "utf-8"));
-      const ops = [
-        ...raw.questions.map((q) => {
-          const { natMin, natMax } = extractNatBounds(q.qtype, q.answer_key);
-          return {
-            updateOne: {
-              filter: { uid: q.uid },
-              update: {
-                $set: {
-                  streams: inferStreams(q),
-                  subject: q.subject,
-                  topic: q.topic,
-                  subtopic: q.subtopic,
-                  difficulty: inferDifficulty(q),
-                  answerKey: String(q.answer_key),
-                  natMin,
-                  natMax,
-                  ...(q.explanation_html && q.explanation_html.includes("exp-detailed")
-                    ? { explanationHtml: q.explanation_html }
-                    : {}),
-                },
-              },
-            },
-          };
-        }),
-        ...CURATED_QUESTIONS.map((cq) => ({
-          updateOne: {
-            filter: { uid: cq.uid },
-            update: { $set: { streams: cq.streams, explanationHtml: cq.explanationHtml } },
-          },
-        })),
-      ];
-      if (ops.length > 0) {
-        const bulkRes = await Question.bulkWrite(ops, { ordered: false });
-        console.log(`[Seed] Synced ${bulkRes.modifiedCount} PYQ/curated metadata records.`);
-      }
-    }
-
-    return { skipped: true, count: await Question.countDocuments() };
-  }
-
-  console.log(`[Seed] Reading PYQs from ${DATA_PATH}...`);
-  const raw = JSON.parse(fs.readFileSync(DATA_PATH, "utf-8"));
-  const pyqDocs = raw.questions.map((q) => {
-    const { natMin, natMax } = extractNatBounds(q.qtype, q.answer_key);
-    return {
-      uid: q.uid,
-      streams: inferStreams(q),
-      sourceType: "PYQ",
-      isValidated: true,
-      validatedBy: "Official GATE Key & Audit",
-      year: q.year,
-      session: q.session || "",
-      paperId: q.paper_id,
-      qnum: q.qnum,
-      qOrder: q.q_order || 0,
-      subject: q.subject,
-      topic: q.topic,
-      subtopic: q.subtopic,
-      difficulty: inferDifficulty(q),
-      qtype: q.qtype,
-      marks: q.marks === 2 ? 2 : 1,
-      negativeMarks: computeNegativeMarks(q.qtype, q.marks),
-      stemHtml: q.stem_html,
-      codeHtml: q.code_html || "",
-      tablesHtml: q.tables_html || [],
-      stemImg: q.stem_img || null,
-      options: q.options || {
-        A: { html: "", img: null },
-        B: { html: "", img: null },
-        C: { html: "", img: null },
-        D: { html: "", img: null },
-      },
-      answerKey: String(q.answer_key),
-      natMin,
-      natMax,
-      natTolerance: 0.005,
-      explanationHtml: q.explanation_html,
-    };
-  });
-
-  const curatedDocs = CURATED_QUESTIONS.map((cq, i) => ({
+function buildCuratedDoc(cq, i) {
+  return {
     ...cq,
     qOrder: i + 1,
     isValidated: true,
     validatedBy: "GATEPrep Subject Panel",
     negativeMarks: computeNegativeMarks(cq.qtype, cq.marks),
     natTolerance: 0.01,
-  }));
+  };
+}
+
+function arraysEqual(a = [], b = []) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function needsFieldUpdate(existing, desiredPatch) {
+  for (const [key, val] of Object.entries(desiredPatch)) {
+    const cur = existing[key];
+    if (Array.isArray(val)) {
+      if (!arraysEqual(Array.isArray(cur) ? cur : [], val)) return true;
+    } else if (cur !== val) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Idempotent question bank seeding and synchronization.
+ * - Inserts ANY missing raw PYQs and curated CS questions by stable `uid` (never creates duplicates).
+ * - Updates changed metadata/explanations safely while respecting `adminEdited: true` unless `forceSync: true`.
+ * - Never deletes existing questions or historical student attempts.
+ * - Reports exact `{ inserted, updated, unchanged, skipped, count }`.
+ */
+export async function ensureSeeded(options = {}) {
+  const forceSync = Boolean(options.forceSync);
+  const existingCount = await Question.countDocuments();
+
+  if (existingCount > 0) {
+    const raw = JSON.parse(fs.readFileSync(DATA_PATH, "utf-8"));
+    const sourcePyqs = (raw.questions || []).map((q) => buildPyqDoc(q));
+    const sourceCurated = CURATED_QUESTIONS.map((cq, i) => buildCuratedDoc(cq, i));
+
+    // Fetch existing question snapshots in one projection query for fast idempotent diffing
+    const existingDocs = await Question.find(
+      {},
+      "uid streams csSyllabusEligible eligibilityNote subject topic subtopic difficulty answerKey natMin natMax explanationHtml adminEdited"
+    ).lean();
+    const existingByUid = new Map(existingDocs.map((d) => [d.uid, d]));
+
+    const toInsert = [];
+    const updateOps = [];
+    let unchanged = 0;
+    let skipped = 0;
+
+    // 1. Check all raw PYQs (inserts any missing PYQ, updates changed records safely)
+    for (const doc of sourcePyqs) {
+      const existing = existingByUid.get(doc.uid);
+      if (!existing) {
+        toInsert.push(doc);
+        continue;
+      }
+      if (existing.adminEdited && !forceSync) {
+        skipped += 1;
+        continue;
+      }
+      const patch = {
+        streams: doc.streams,
+        csSyllabusEligible: doc.csSyllabusEligible,
+        eligibilityNote: doc.eligibilityNote,
+        subject: doc.subject,
+        topic: doc.topic,
+        subtopic: doc.subtopic,
+        difficulty: doc.difficulty,
+        answerKey: doc.answerKey,
+        natMin: doc.natMin,
+        natMax: doc.natMax,
+      };
+      if (doc.explanationHtml && doc.explanationHtml.includes("exp-detailed")) {
+        patch.explanationHtml = doc.explanationHtml;
+      }
+      if (needsFieldUpdate(existing, patch)) {
+        updateOps.push({
+          updateOne: {
+            filter: { uid: doc.uid, ...(forceSync ? {} : { adminEdited: { $ne: true } }) },
+            update: { $set: patch },
+          },
+        });
+      } else {
+        unchanged += 1;
+      }
+    }
+
+    // 2. Check all curated CS questions
+    for (const cq of sourceCurated) {
+      const existing = existingByUid.get(cq.uid);
+      if (!existing) {
+        toInsert.push(cq);
+        continue;
+      }
+      if (existing.adminEdited && !forceSync) {
+        skipped += 1;
+        continue;
+      }
+      const patch = {
+        streams: cq.streams,
+        csSyllabusEligible: cq.csSyllabusEligible !== false,
+        eligibilityNote: cq.eligibilityNote || "",
+        explanationHtml: cq.explanationHtml,
+      };
+      if (needsFieldUpdate(existing, patch)) {
+        updateOps.push({
+          updateOne: {
+            filter: { uid: cq.uid, ...(forceSync ? {} : { adminEdited: { $ne: true } }) },
+            update: { $set: patch },
+          },
+        });
+      } else {
+        unchanged += 1;
+      }
+    }
+
+    let inserted = 0;
+    if (toInsert.length > 0) {
+      try {
+        const res = await Question.insertMany(toInsert, { ordered: false });
+        inserted = res.length;
+      } catch (err) {
+        if (err?.insertedDocs) inserted = err.insertedDocs.length;
+        else if (err?.result?.insertedCount != null) inserted = err.result.insertedCount;
+        else if (err?.code !== 11000) throw err;
+      }
+    }
+
+    let updated = 0;
+    if (updateOps.length > 0) {
+      const bulkRes = await Question.bulkWrite(updateOps, { ordered: false });
+      updated = bulkRes.modifiedCount || 0;
+    }
+
+    // Safely strip legacy DA stream tag without deleting any question records
+    await Question.updateMany({ streams: "DA" }, { $pull: { streams: "DA" } });
+
+    const finalCount = await Question.countDocuments();
+    if (inserted > 0 || updated > 0) {
+      console.log(
+        `[Seed] Synced question bank: inserted=${inserted}, updated=${updated}, unchanged=${unchanged}, skipped=${skipped}, total=${finalCount}`
+      );
+    }
+    return { skipped: inserted === 0 && updated === 0, inserted, updated, unchanged, skippedAdmin: skipped, count: finalCount };
+  }
+
+  console.log(`[Seed] Reading PYQs from ${DATA_PATH}...`);
+  const raw = JSON.parse(fs.readFileSync(DATA_PATH, "utf-8"));
+  const pyqDocs = raw.questions.map((q) => buildPyqDoc(q));
+  const curatedDocs = CURATED_QUESTIONS.map((cq, i) => buildCuratedDoc(cq, i));
 
   await Question.insertMany([...pyqDocs, ...curatedDocs], { ordered: false });
   const totalInserted = await Question.countDocuments();
@@ -168,7 +258,14 @@ export async function ensureSeeded() {
   // Never seed a demo account with a hardcoded password in production
   if (process.env.NODE_ENV === "production") {
     console.log("[Seed] Skipping demo account seeding in production.");
-    return { skipped: false, count: totalInserted };
+    return {
+      skipped: false,
+      inserted: totalInserted,
+      updated: 0,
+      unchanged: 0,
+      skippedAdmin: 0,
+      count: totalInserted,
+    };
   }
 
   // Seed Demo User + 4 sample historical attempts so Dashboard/Analytics showcase live persisted data
@@ -188,7 +285,6 @@ export async function ensureSeeded() {
       bookmarks: sampleBookmarks.map((b) => b._id),
     });
 
-    // Helper to create & accurately grade historical demo attempts
     const createDemoAttempt = async ({ title, mode, stream, filter, count, daysAgo, targetRate, durationMins = 60 }) => {
       const qs =
         mode === "FULL_MOCK"
@@ -199,7 +295,6 @@ export async function ensureSeeded() {
       items.forEach((it, idx) => {
         const q = qs[idx];
         it.timeSpentSeconds = 45 + ((idx * 19) % 85);
-        // Simulate realistic attempted, correct, and wrong answers using actual official keys
         if (idx % 7 === 6) {
           it.status = "NOT_ANSWERED";
           return;
@@ -244,10 +339,10 @@ export async function ensureSeeded() {
     };
 
     await createDemoAttempt({
-      title: "Topic Practice: Linear Algebra — Eigenvalues & Subspaces",
+      title: "Topic Practice: Linear Algebra — Eigenvalues & LU",
       mode: "TOPIC",
       stream: "CS",
-      filter: { subject: "Engineering Mathematics", topic: "Linear Algebra" },
+      filter: { subject: "Engineering Mathematics", topic: "Linear Algebra", csSyllabusEligible: { $ne: false } },
       count: 15,
       daysAgo: 6,
       targetRate: 0.65,
@@ -256,7 +351,7 @@ export async function ensureSeeded() {
       title: "Subject Test: Operating Systems Mastery",
       mode: "SUBJECT",
       stream: "CS",
-      filter: { subject: "Operating System" },
+      filter: { subject: "Operating System", csSyllabusEligible: { $ne: false } },
       count: 20,
       daysAgo: 4,
       targetRate: 0.72,
@@ -265,7 +360,7 @@ export async function ensureSeeded() {
       title: "Subject Test: Computer Networks & Routing",
       mode: "SUBJECT",
       stream: "CS",
-      filter: { subject: "Computer Networks" },
+      filter: { subject: "Computer Networks", csSyllabusEligible: { $ne: false } },
       count: 20,
       daysAgo: 2,
       targetRate: 0.58,
@@ -283,14 +378,22 @@ export async function ensureSeeded() {
     console.log("[Seed] Created demo user (demo@gateprep.in / GatePrep@2027) with 4 graded tests.");
   }
 
-  return { skipped: false, count: totalInserted };
+  return {
+    skipped: false,
+    inserted: totalInserted,
+    updated: 0,
+    unchanged: 0,
+    skippedAdmin: 0,
+    count: totalInserted,
+  };
 }
 
-// Allow direct invocation `npm run seed`
+// Allow direct invocation `npm run seed` (supports `--force-sync`)
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
+  const forceSync = process.argv.includes("--force-sync");
   connectDB()
-    .then(() => ensureSeeded())
+    .then(() => ensureSeeded({ forceSync }))
     .then((res) => {
       console.log("[Seed] Done:", res);
       return disconnectDB();

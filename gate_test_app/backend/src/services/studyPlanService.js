@@ -120,13 +120,21 @@ export async function rescheduleMissedTasks(plan, todayIso = toIsoDate()) {
  * Builds the 6-section daily preparation overview uniting StudyPlan, SyllabusProgress,
  * MistakeNotebook, and TestAttempts for the Dashboard and Study Planner.
  */
-export async function buildDailyStudyOverview(userId, _stream = "CS", todayIso = toIsoDate()) {
+export async function buildDailyStudyOverview(userId, _stream = "CS", todayIso = toIsoDate(), preloaded = {}) {
   const validStream = "CS";
   const [activePlan, syllabusData, mistakeData, activeAttempts, lastMock] = await Promise.all([
-    StudyPlan.findOne({ userId, stream: validStream, status: "ACTIVE" }).sort({ createdAt: -1 }).lean()
-      .then(async (p) => p || StudyPlan.findOne({ userId, status: "ACTIVE" }).sort({ createdAt: -1 }).lean()),
-    computeStudentSyllabusProgress(userId, validStream),
-    getMistakeNotebookData(userId, { stream: validStream, status: "unresolved" }),
+    preloaded.activePlan !== undefined
+      ? Promise.resolve(preloaded.activePlan)
+      : StudyPlan.findOne({ userId, stream: validStream, status: "ACTIVE" })
+          .sort({ createdAt: -1 })
+          .lean()
+          .then(async (p) => p || StudyPlan.findOne({ userId, status: "ACTIVE" }).sort({ createdAt: -1 }).lean()),
+    preloaded.syllabusData !== undefined
+      ? Promise.resolve(preloaded.syllabusData)
+      : computeStudentSyllabusProgress(userId, validStream),
+    preloaded.mistakeData !== undefined
+      ? Promise.resolve(preloaded.mistakeData)
+      : getMistakeNotebookData(userId, { stream: validStream, status: "unresolved" }),
     TestAttempt.find({ userId, status: "IN_PROGRESS" }).select("title mode stream deadlineAt").lean(),
     TestAttempt.findOne({ userId, stream: validStream, mode: "FULL_MOCK", status: { $in: ["SUBMITTED", "AUTO_SUBMITTED"] } })
       .sort({ submittedAt: -1 })
@@ -135,29 +143,42 @@ export async function buildDailyStudyOverview(userId, _stream = "CS", todayIso =
   ]);
 
   const tasks = activePlan?.tasks || [];
-  const exactToday = tasks.filter((t) => t.scheduledDate === todayIso);
-  const firstPendingDay = tasks.find((t) => !t.completed && (!t.scheduledDate || t.scheduledDate >= todayIso))?.day;
-  const todaysTasks =
-    exactToday.length > 0
-      ? exactToday
-      : firstPendingDay
-      ? tasks.filter((t) => t.day === firstPendingDay)
-      : tasks.slice(0, 2);
+  const overdueTasks = tasks.filter((t) => !t.completed && t.scheduledDate && t.scheduledDate < todayIso);
+  const exactTodayPending = tasks.filter((t) => !t.completed && t.scheduledDate === todayIso);
+  const exactTodayAll = tasks.filter((t) => t.scheduledDate === todayIso);
+  const upcomingTasks = tasks.filter((t) => !t.completed && t.scheduledDate && t.scheduledDate > todayIso);
 
-  const missedTasks = tasks.filter((t) => !t.completed && t.scheduledDate && t.scheduledDate < todayIso);
-  const completedTodayMins = todaysTasks.filter((t) => t.completed).reduce((a, b) => a + (b.estimatedMinutes || 0), 0);
+  const firstPendingDay = tasks.find((t) => !t.completed && (!t.scheduledDate || t.scheduledDate >= todayIso))?.day;
+  // Never surface completed historical tasks as new today tasks when falling back
+  const todaysTasks =
+    exactTodayAll.length > 0
+      ? exactTodayAll
+      : firstPendingDay !== undefined
+      ? tasks.filter((t) => !t.completed && t.day === firstPendingDay)
+      : [];
+
+  const missedTasks = overdueTasks;
+  const completedTodayMins = exactTodayAll.filter((t) => t.completed).reduce((a, b) => a + (b.estimatedMinutes || 0), 0);
   const scheduledTodayMins = todaysTasks.reduce((a, b) => a + (b.estimatedMinutes || 0), 0);
   const targetMinutes = activePlan?.dailyMinutes || scheduledTodayMins || 90;
 
-  // Revision Due Today (spaced repetition plan tasks + syllabus revision due + mistake notebook revision due)
+  // Build completed syllabus topic set so plan/syllabus revision lists skip already-completed subtopics
+  const completedSyllabusSet = new Set(
+    (syllabusData?.views?.completed || []).map(
+      (s) => `${String(s.subject || "").toLowerCase()}::${String(s.subtopic || "").toLowerCase()}`
+    )
+  );
+
+  // Revision Due Today — deduplicated across sources by stable id & topic key
   const planRevToday = tasks
     .filter(
       (t) =>
         !t.completed &&
         (t.activityType === "SPACED_REVISION" || /^DAY_/.test(t.revisionStage || "")) &&
-        (!t.scheduledDate || t.scheduledDate <= todayIso)
+        (!t.scheduledDate || t.scheduledDate <= todayIso) &&
+        !completedSyllabusSet.has(`${String(t.subject || "").toLowerCase()}::${String(t.topic || "").toLowerCase()}`)
     )
-    .slice(0, 4)
+    .slice(0, 6)
     .map((t) => ({
       id: t.taskId,
       source: "STUDY_PLAN",
@@ -169,7 +190,7 @@ export async function buildDailyStudyOverview(userId, _stream = "CS", todayIso =
     }));
 
   const mistakeRevDueAll = mistakeData?.revisionSchedule?.due || [];
-  const mistakeRevDue = mistakeRevDueAll.slice(0, 4).map((m) => ({
+  const mistakeRevDue = mistakeRevDueAll.slice(0, 6).map((m) => ({
     id: m._id.toString(),
     source: "MISTAKE_NOTEBOOK",
     subject: m.subject,
@@ -179,7 +200,7 @@ export async function buildDailyStudyOverview(userId, _stream = "CS", todayIso =
     dueDate: m.nextRevisionAt ? toIsoDate(m.nextRevisionAt) : todayIso,
   }));
 
-  const syllabusRevDue = (syllabusData?.views?.revisionDue || []).slice(0, 4).map((s) => ({
+  const syllabusRevDue = (syllabusData?.views?.revisionDue || []).slice(0, 6).map((s) => ({
     id: s.key,
     source: "SYLLABUS_TRACKER",
     subject: s.subject,
@@ -189,7 +210,19 @@ export async function buildDailyStudyOverview(userId, _stream = "CS", todayIso =
     dueDate: todayIso,
   }));
 
-  const revisionDueToday = [...planRevToday, ...mistakeRevDue, ...syllabusRevDue].slice(0, 8);
+  const dedupedRevisions = [];
+  const seenRevKeys = new Set();
+  for (const r of [...planRevToday, ...mistakeRevDue, ...syllabusRevDue]) {
+    const idKey = `${r.source}:${r.id}`;
+    const topicKey = r.source === "MISTAKE_NOTEBOOK"
+      ? idKey
+      : `topic:${String(r.subject || "").toLowerCase()}::${String(r.topic || "").toLowerCase()}`;
+    if (seenRevKeys.has(idKey) || seenRevKeys.has(topicKey)) continue;
+    seenRevKeys.add(idKey);
+    seenRevKeys.add(topicKey);
+    dedupedRevisions.push(r);
+  }
+  const revisionDueToday = dedupedRevisions.slice(0, 8);
 
   // Pending PYQs (active subtopics not yet PYQ-practiced)
   const pendingPyqs = (syllabusData?.views?.pending || [])
@@ -232,6 +265,9 @@ export async function buildDailyStudyOverview(userId, _stream = "CS", todayIso =
     planId: activePlan?._id || null,
     planTitle: activePlan?.title || null,
     todaysStudyPlan: todaysTasks,
+    hasExactTodayTasks: exactTodayAll.length > 0,
+    overdueTasks: overdueTasks.slice(0, 8),
+    upcomingTasksCount: upcomingTasks.length,
     missedTasksCount: missedTasks.length,
     missedTasks: missedTasks.slice(0, 8),
     revisionDueToday,

@@ -76,7 +76,7 @@ export default function BookmarksPage() {
                 {q.tablesHtml?.map((tb, ti) => (
                   <RichContent key={ti} html={tb} className="overflow-x-auto" />
                 ))}
-                {q.stemImg && <img src={resolveAssetUrl(q.stemImg)} alt="Diagram" className="max-h-64 bg-white p-2 rounded border" />}
+                {q.stemImg && <img src={resolveAssetUrl(q.stemImg)} alt="Question diagram" loading="lazy" decoding="async" className="max-h-64 max-w-full bg-white p-2 rounded border" />}
 
                 {q.qtype !== "NAT" && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
@@ -101,7 +101,7 @@ export default function BookmarksPage() {
                           <span className="font-bold">({k})</span>
                           <div className="flex-1">
                             {opt?.html && <RichContent html={opt.html} />}
-                            {opt?.img && <img src={resolveAssetUrl(opt.img)} alt={`Option ${k}`} className="max-h-24 bg-white p-1 rounded mt-1" />}
+                            {opt?.img && <img src={resolveAssetUrl(opt.img)} alt={`Option ${k}`} loading="lazy" decoding="async" className="max-h-24 max-w-full bg-white p-1 rounded mt-1" />}
                           </div>
                         </div>
                       );

@@ -102,6 +102,9 @@ export async function recordAttemptMistakes(attempt, detailedResults = [], qMap 
         negativeDeducted: 0,
         timeSpentSeconds: Number(res.timeSpentSeconds || item.timeSpentSeconds || 0),
       });
+      if (existing.attemptHistory.length > 50) {
+        existing.attemptHistory = existing.attemptHistory.slice(-50);
+      }
       existing.attemptCount = (existing.attemptCount || 0) + 1;
       await existing.save();
       continue;
@@ -174,6 +177,9 @@ export async function recordAttemptMistakes(attempt, detailedResults = [], qMap 
       existing.revisionStage = 0;
       existing.nextRevisionAt = addDays(attemptDate, REVISION_INTERVALS_DAYS[0]);
       existing.attemptHistory.push(event);
+      if (existing.attemptHistory.length > 50) {
+        existing.attemptHistory = existing.attemptHistory.slice(-50);
+      }
       await existing.save();
     }
   }

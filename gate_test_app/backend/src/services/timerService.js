@@ -21,7 +21,7 @@ export async function finalizeAttempt(attempt, submissionStatus = "SUBMITTED", n
   const qMap = new Map(questions.map((q) => [q._id.toString(), q]));
 
   const negEnabled = attempt.config?.negativeMarkingEnabled !== false;
-  const natTol = attempt.config?.natTolerance ?? 0.005;
+  const natTol = attempt.config?.natToleranceExplicit ? attempt.config.natTolerance : undefined;
 
   let marksObtained = 0;
   let maxMarks = 0;

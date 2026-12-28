@@ -1,5 +1,12 @@
-import { Question } from "../models/Question.js";
-import { getActiveSyllabusConfig, getInSyllabusMongoConditions } from "./syllabusService.js";
+import { Question, NON_TESTABLE_REVIEW_STATUSES } from "../models/Question.js";
+import {
+  DEFAULT_SUBJECT_BLUEPRINT,
+  EM_TOPIC_QUOTAS,
+  GA_SUBSECTION_QUOTAS,
+  getActiveSyllabusConfig,
+  getInSyllabusMongoConditions,
+  OFFICIAL_PATTERN_MARKS,
+} from "./syllabusService.js";
 
 function shuffle(arr) {
   const a = [...arr];
@@ -15,45 +22,25 @@ function sampleWeighted(pool, count) {
 }
 
 /**
- * Official GATE CS Technical Subject Quotas (55 Qs: 25 x 1M + 30 x 2M = 85 Marks).
- * Excludes "Out of GATE 2027 Syllabus (Legacy Topics)" from GATE 2027 full mocks.
+ * GATE 2027 CS Mock-Test Technical Subject Quotas (single source of truth: syllabusService.js).
+ * Official totals:
+ * - General Aptitude: 15 Marks (5 x 1M + 5 x 2M = 10 Qs)  [OFFICIAL]
+ * - Engineering Mathematics: 13 Marks (5 x 1M + 4 x 2M = 9 Qs)  [OFFICIAL]
+ * - Remaining 9 CS Subjects: 72 Marks (20 x 1M + 26 x 2M = 46 Qs) [OFFICIAL TOTAL]
+ * - Grand Total: 65 Questions, 100 Marks, 180 Minutes [OFFICIAL]
+ * Individual subject/topic/subsection splits are internal estimates informed by PYQ trends (NOT officially prescribed).
  */
-export const GATE_CS_BLUEPRINT = [
-  { subject: "Engineering Mathematics", m1: 4, m2: 5 },              // 9 Qs, 14 Marks
-  { subject: "Programming and Data Structures", m1: 3, m2: 4 },      // 7 Qs, 11 Marks
-  { subject: "Algorithms", m1: 2, m2: 4 },                           // 6 Qs, 10 Marks
-  { subject: "Operating System", m1: 3, m2: 3 },                     // 6 Qs, 9 Marks
-  { subject: "Computer Organization and Architecture", m1: 2, m2: 3 }, // 5 Qs, 8 Marks
-  { subject: "Computer Networks", m1: 2, m2: 3 },                    // 5 Qs, 8 Marks
-  { subject: "Theory of Computation", m1: 2, m2: 3 },                // 5 Qs, 8 Marks
-  { subject: "Databases", m1: 3, m2: 2 },                            // 5 Qs, 7 Marks
-  { subject: "Digital Logic", m1: 2, m2: 2 },                        // 4 Qs, 6 Marks
-  { subject: "Compiler Design", m1: 2, m2: 1 },                      // 3 Qs, 4 Marks
-];
+export const GATE_CS_BLUEPRINT = DEFAULT_SUBJECT_BLUEPRINT
+  .filter((s) => s.name !== "General Aptitude")
+  .map((s) => ({ subject: s.name, m1: s.m1, m2: s.m2, isEstimated: s.isEstimated }));
 
-// Within-Engineering-Math topic quotas so Discrete Math / Probability carry true weight
-const EM_TOPIC_QUOTAS = {
-  CS: [
-    { topic: "Discrete Mathematics", m1: 2, m2: 3 },       // 5 Qs, 8M
-    { topic: "Linear Algebra", m1: 1, m2: 1 },             // 2 Qs, 3M
-    { topic: "Probability and Statistics", m1: 0, m2: 1 }, // 1 Q, 2M
-    { topic: "Calculus", m1: 1, m2: 0 },                   // 1 Q, 1M
-  ],
-};
-
-// Official 4-part General Aptitude distribution (5 x 1M + 5 x 2M = 10 Qs, 15 Marks)
-export const GA_SUBSECTION_QUOTAS = [
-  { name: "Verbal Aptitude (English & Reading Comprehension)", subtopics: ["Verbal Ability", "English Grammar", "Reading Comprehension"], m1: 2, m2: 1 },
-  { name: "Quantitative Aptitude & Numerical Ability", subtopics: ["Quantitative Aptitude", "Numerical Ability"], m1: 1, m2: 2 },
-  { name: "Analytical & Logical Reasoning", subtopics: ["Analytical Reasoning", "Logical Reasoning"], m1: 1, m2: 1 },
-  { name: "Spatial Aptitude", subtopics: ["Spatial Aptitude"], m1: 1, m2: 1 },
-];
+export { EM_TOPIC_QUOTAS, GA_SUBSECTION_QUOTAS };
 
 export function getMockBlueprint() {
   const activeStream = "CS";
   const blueprint = GATE_CS_BLUEPRINT;
   const rows = [
-    { subject: "General Aptitude", m1: 5, m2: 5, totalQs: 10, marks: 15 },
+    { subject: "General Aptitude", m1: 5, m2: 5, totalQs: 10, marks: 15, isEstimated: false },
     ...blueprint.map((r) => ({
       ...r,
       totalQs: r.m1 + r.m2,
@@ -64,7 +51,8 @@ export function getMockBlueprint() {
     stream: activeStream,
     totalQuestions: 65,
     totalMarks: 100,
-    durationMinutes: 180,
+    durationMinutes: OFFICIAL_PATTERN_MARKS.durationMinutes,
+    officialMarks: OFFICIAL_PATTERN_MARKS,
     sections: rows,
     gaBreakdown: GA_SUBSECTION_QUOTAS.map((g) => ({
       name: g.name,
@@ -72,8 +60,11 @@ export function getMockBlueprint() {
       m2: g.m2,
       totalQs: g.m1 + g.m2,
       marks: g.m1 + 2 * g.m2,
+      isEstimated: true,
     })),
-    emTopicWeights: EM_TOPIC_QUOTAS[activeStream],
+    emTopicWeights: EM_TOPIC_QUOTAS[activeStream].map((t) => ({ ...t, isEstimated: true })),
+    quotaNote:
+      "Only the 15M General Aptitude, 13M Engineering Mathematics, 72M core CS total, 65 questions, 100 marks, and 180-minute duration are officially prescribed by GATE 2027 CS. Subject/topic/subsection splits are internal estimates.",
   };
 }
 
@@ -104,6 +95,7 @@ export function mapQuestionsToAttemptItems(questions, negativeMarkingEnabled = t
   return questions.map((q, idx) => ({
     order: idx + 1,
     questionId: q._id,
+    questionVersion: q.version || 1,
     sectionName: q.subject === "General Aptitude" ? "General Aptitude" : "Technical",
     subject: q.subject,
     topic: q.topic,
@@ -239,6 +231,7 @@ export async function generateFullMockQuestions({ stream = "CS", selectedSubject
   const inSyllabusClauses = getInSyllabusMongoConditions(config);
   const baseFilter = {
     isValidated: true,
+    reviewStatus: { $nin: NON_TESTABLE_REVIEW_STATUSES },
     streams: stream,
     ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
   };
@@ -358,7 +351,13 @@ export async function selectQuestionsForTest(params) {
   } = params;
 
   if (mode === "PYQ_PAPER" && paperId) {
-    return Question.find({ paperId, isValidated: true }).sort({ qOrder: 1 }).lean();
+    return Question.find({
+      paperId,
+      isValidated: true,
+      reviewStatus: { $nin: NON_TESTABLE_REVIEW_STATUSES },
+    })
+      .sort({ qOrder: 1 })
+      .lean();
   }
 
   if (mode === "FULL_MOCK") {
@@ -369,13 +368,11 @@ export async function selectQuestionsForTest(params) {
   const inSyllabusClauses = getInSyllabusMongoConditions(config);
   const query = {
     isValidated: true,
+    reviewStatus: { $nin: NON_TESTABLE_REVIEW_STATUSES },
+    streams: "CS",
+    csSyllabusEligible: { $ne: false },
     ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
   };
-  if (stream && mode !== "CUSTOM") {
-    query.streams = stream;
-  } else if (stream && params.strictStream !== false && subjects.length === 0) {
-    query.streams = stream;
-  }
   if (subjects.length) query.subject = { $in: subjects };
   if (topics.length && !subtopics.length) {
     query.$or = [{ topic: { $in: topics } }, { subtopic: { $in: topics } }];
@@ -387,11 +384,7 @@ export async function selectQuestionsForTest(params) {
   if (qtypes.length) query.qtype = { $in: qtypes };
   if (sourceTypes.length) query.sourceType = { $in: sourceTypes };
 
-  let pool = await Question.find(query).lean();
-  if (pool.length === 0 && (subjects.length || topics.length || subtopics.length)) {
-    delete query.streams;
-    pool = await Question.find(query).lean();
-  }
+  const pool = await Question.find(query).lean();
 
   // If multiple subjects selected in Custom/Topic test, draw proportionally by active SyllabusConfig weightage!
   if (subjects.length > 1 || (subjects.length === 0 && topics.length === 0 && subtopics.length === 0)) {

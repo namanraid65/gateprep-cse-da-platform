@@ -108,14 +108,21 @@ function formatMarkdownLiteToHtml(text) {
     .replace(/^####\s+(.*)$/gm, '<h4 class="font-bold text-sm text-blue-900 dark:text-blue-300 mt-3 mb-1">$1</h4>')
     .replace(/^###\s+(.*)$/gm, '<h3 class="font-bold text-base text-slate-900 dark:text-white mt-2 mb-2">$1</h3>')
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/\*([^*\n]+)\*/g, "<em>$1</em>")
+    .replace(/(^|[\s(])\*([^*\n\s](?:[^*\n]*?[^*\n\s])?)\*(?=[\s.,;:!?)]|$)/g, "$1<em>$2</em>")
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/^- (.*)$/gm, "<li>$1</li>");
 
   const withLists = escaped.replace(/(<li>[\s\S]*?<\/li>\n?)+/g, (m) => `<ul class="list-disc pl-5 my-1.5 space-y-1">${m}</ul>`);
   const html = withLists
+    .replace(/(<\/h[34]>)\n/g, "$1\n\n")
+    .replace(/(\n)?(<ul\b)/g, "\n\n$2")
     .split(/\n{2,}/)
-    .map((block) => (block.trim().startsWith("<") ? block : `<p>${block.replace(/\n/g, "<br/>")}</p>`))
+    .map((block) => {
+      const trimmed = block.trim();
+      if (!trimmed) return "";
+      if (/^<(?:h[34]|ul)\b/i.test(trimmed)) return trimmed;
+      return `<p>${trimmed.replace(/\n/g, "<br/>")}</p>`;
+    })
     .join("");
 
   return html.replace(/@@GATEMATH(\d+)@@/g, (_, idx) => mathTokens[Number(idx)] ?? "");

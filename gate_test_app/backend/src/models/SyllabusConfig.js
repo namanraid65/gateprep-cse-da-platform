@@ -31,7 +31,7 @@ const subjectEntrySchema = new mongoose.Schema(
 
 const syllabusConfigSchema = new mongoose.Schema(
   {
-    stream: { type: String, enum: ["CS"], default: "CS", unique: true, index: true },
+    stream: { type: String, enum: ["CS"], default: "CS", unique: true },
     examYear: { type: Number, default: 2027, min: 2000, max: 2100 },
     title: { type: String, default: "GATE CSE 2027" },
     subjects: { type: [subjectEntrySchema], default: [] },

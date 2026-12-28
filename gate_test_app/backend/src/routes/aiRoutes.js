@@ -7,6 +7,8 @@ import { StudyPlan } from "../models/StudyPlan.js";
 import { AiInteraction } from "../models/AiInteraction.js";
 import {
   askAiTutor,
+  buildOnlinePredictionFeatures,
+  buildPersonalizedRecommendations,
   buildStudentMlProfile,
   buildStudentTutorContext,
   generateStudyPlanFromMl,
@@ -47,17 +49,7 @@ router.post("/predict", requireAuth, async (req, res, next) => {
     }
     const profile = await buildStudentMlProfile(req.user._id);
     const { subject, topic, difficulty, qtype, marks } = parsed.data;
-    const tInfo = topic ? profile.topic_stats[topic] : null;
-    const features = {
-      prev_accuracy: profile.prev_accuracy,
-      topic_accuracy: tInfo ? Number((tInfo.accuracy / 100).toFixed(4)) : profile.prev_accuracy,
-      avg_response_time: tInfo?.avg_time || profile.avg_response_time,
-      difficulty,
-      num_attempts: tInfo?.attempts || 0,
-      recent_accuracy_trend: profile.recent_accuracy_trend,
-      qtype,
-      marks,
-    };
+    const features = buildOnlinePredictionFeatures(profile, { subject, topic, difficulty, qtype, marks });
 
     const prediction = await predictQuestionPerformance(features);
     await MLPrediction.create({
@@ -81,7 +73,12 @@ router.post("/predict", requireAuth, async (req, res, next) => {
       readinessBand: prediction.readiness_band,
     });
 
-    res.json({ profile, prediction });
+    res.json({
+      profile,
+      prediction,
+      experimental: true,
+      disclaimer: "Experimental estimate trained on synthetic data until sufficient consented real student data is collected.",
+    });
   } catch (err) {
     next(err);
   }
@@ -91,7 +88,7 @@ router.post("/predict", requireAuth, async (req, res, next) => {
 router.post("/adaptive-preview", requireAuth, async (req, res, next) => {
   try {
     const { subjects = [], subtopics = [], count = 15 } = req.body || {};
-    const { profile, items, fallback } = await selectAdaptiveQuestions({
+    const { profile, items, fallback, experimental, isSyntheticModel } = await selectAdaptiveQuestions({
       userId: req.user._id,
       subjects,
       subtopics,
@@ -122,6 +119,8 @@ router.post("/adaptive-preview", requireAuth, async (req, res, next) => {
     res.json({
       profile,
       fallback,
+      experimental: Boolean(experimental ?? true),
+      isSyntheticModel: Boolean(isSyntheticModel ?? true),
       preview: items.map((x) => ({
         uid: x.question.uid,
         subject: x.question.subject,
@@ -134,6 +133,7 @@ router.post("/adaptive-preview", requireAuth, async (req, res, next) => {
         lr_probability: x.prediction.lr_probability,
         readiness_band: x.prediction.readiness_band,
         priority_score: x.prediction.priority_score,
+        is_retry_wrong: Boolean(x.prediction.is_retry_wrong),
         reason: x.prediction.reason,
       })),
     });
@@ -142,36 +142,41 @@ router.post("/adaptive-preview", requireAuth, async (req, res, next) => {
   }
 });
 
-// 4. Smart Question Recommendations (Weak areas + NLP semantic search)
+// 4. Smart Question Recommendations (Weak areas + mistakes + coverage + NLP semantic search)
 router.get("/recommendations", requireAuth, async (req, res, next) => {
   try {
     if (req.query.stream && req.query.stream !== "CS") {
       return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
     }
     const stream = "CS";
-    const profile = await buildStudentMlProfile(req.user._id);
-    const weakest = [...profile.topic_performance]
-      .sort((a, b) => a.accuracy - b.accuracy)
-      .slice(0, 3);
+    const [{ profile, weakTopics, actionItems }, { uidSet, hasActiveStrictExam }] = await Promise.all([
+      buildPersonalizedRecommendations(req.user._id, stream),
+      getActiveHiddenQuestionSets(req.user._id),
+    ]);
+
+    const weakest = weakTopics.length
+      ? weakTopics.slice(0, 3)
+      : [...profile.topic_performance].sort((a, b) => a.accuracy - b.accuracy).slice(0, 3);
     const query =
       weakest.length > 0
         ? weakest.map((w) => `${w.subject} ${w.topic}`).join(" ")
         : "Algorithms Dynamic Programming Graph Shortest Path Normalization Deadlock";
 
-    const [{ results, embeddingBackend, fallback }, { uidSet }] = await Promise.all([
-      semanticQuestionSearch({
-        query,
-        topK: 8,
-        stream,
-      }),
-      getActiveHiddenQuestionSets(req.user._id),
-    ]);
+    const { results, embeddingBackend, lowConfidence, fallback } = await semanticQuestionSearch({
+      query,
+      topK: 8,
+      stream,
+      excludeUids: [...uidSet],
+    });
 
     res.json({
       weakTopics: weakest,
+      actionItems: hasActiveStrictExam ? [] : actionItems,
       embeddingBackend,
+      lowConfidence: Boolean(lowConfidence),
       fallback,
-      recommendations: results.map((r) => redactRagItem(r, uidSet)),
+      mlStatus: fallback ? "offline_fallback" : "online",
+      recommendations: hasActiveStrictExam ? [] : results.map((r) => redactRagItem(r, uidSet)),
     });
   } catch (err) {
     next(err);
@@ -188,15 +193,17 @@ router.post("/recommendations/search", requireAuth, async (req, res, next) => {
     if (!query || typeof query !== "string" || query.trim().length < 2) {
       return res.status(400).json({ error: "Search query must be at least 2 characters" });
     }
-    const [{ results, embeddingBackend, fallback }, { uidSet }] = await Promise.all([
-      semanticQuestionSearch({
-        query: query.trim(),
-        subject: subject || null,
-        stream,
-        topK: Math.min(20, Math.max(1, Number(topK) || 8)),
-      }),
-      getActiveHiddenQuestionSets(req.user._id),
-    ]);
+    const { uidSet, hasActiveStrictExam } = await getActiveHiddenQuestionSets(req.user._id);
+    if (hasActiveStrictExam) {
+      return res.status(403).json({ error: "Semantic question search is unavailable while a strict examination is in progress." });
+    }
+    const { results, embeddingBackend, lowConfidence, fallback } = await semanticQuestionSearch({
+      query: query.trim(),
+      subject: subject || null,
+      stream,
+      topK: Math.min(20, Math.max(1, Number(topK) || 8)),
+      excludeUids: [...uidSet],
+    });
     const safeResults = results.map((r) => redactRagItem(r, uidSet));
 
     await Recommendation.create({
@@ -218,7 +225,14 @@ router.post("/recommendations/search", requireAuth, async (req, res, next) => {
       })),
     });
 
-    res.json({ query: query.trim(), embeddingBackend, fallback, results: safeResults });
+    res.json({
+      query: query.trim(),
+      embeddingBackend,
+      lowConfidence: Boolean(lowConfidence),
+      fallback,
+      mlStatus: fallback ? "offline_fallback" : "online",
+      results: safeResults,
+    });
   } catch (err) {
     next(err);
   }
@@ -257,7 +271,10 @@ router.post("/tutor/ask", requireAuth, async (req, res, next) => {
     }
     const { question, subject, topic, topK, mode, questionUid, userWrongAnswer } = parsed.data;
     const stream = "CS";
-    const { uidSet } = await getActiveHiddenQuestionSets(req.user._id);
+    const { uidSet, hasActiveStrictExam } = await getActiveHiddenQuestionSets(req.user._id);
+    if (hasActiveStrictExam) {
+      return res.status(403).json({ error: "AI Tutor is disabled while a strict examination is in progress." });
+    }
     if (questionUid && uidSet.has(questionUid)) {
       return res.status(403).json({ error: "AI Tutor solution is unavailable while this question is part of an active test." });
     }
@@ -364,13 +381,48 @@ router.patch("/tutor/:interactionId/rate", requireAuth, async (req, res, next) =
   }
 });
 
+router.get("/recommendations/history", requireAuth, async (req, res, next) => {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
+    const [{ uidSet, hasActiveStrictExam }, rows, total] = await Promise.all([
+      getActiveHiddenQuestionSets(req.user._id),
+      Recommendation.find({ userId: req.user._id })
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Recommendation.countDocuments({ userId: req.user._id }),
+    ]);
+    const history = hasActiveStrictExam
+      ? []
+      : rows.map((rec) => ({
+          ...rec,
+          items: (rec.items || []).map((it) => redactRagItem(it, uidSet)),
+        }));
+    res.json({
+      history,
+      total: hasActiveStrictExam ? 0 : total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil((hasActiveStrictExam ? 0 : total) / limit)),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get("/tutor/history", requireAuth, async (req, res, next) => {
   try {
-    const [rawHistory, { uidSet }] = await Promise.all([
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
+    const [rawHistory, totalCount, { uidSet }] = await Promise.all([
       AiInteraction.find({ userId: req.user._id })
         .sort({ createdAt: -1 })
-        .limit(50)
+        .skip((page - 1) * limit)
+        .limit(Math.min(100, limit * 2))
         .lean(),
+      AiInteraction.countDocuments({ userId: req.user._id }),
       getActiveHiddenQuestionSets(req.user._id),
     ]);
     const seen = new Set();
@@ -386,9 +438,15 @@ router.get("/tutor/history", requireAuth, async (req, res, next) => {
         response: hasHidden ? "Answer details hidden while a matched question is in your active test." : h.response,
         retrievedContext: safeCtx,
       });
-      if (history.length >= 20) break;
+      if (history.length >= limit) break;
     }
-    res.json({ history });
+    res.json({
+      history,
+      total: totalCount,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+    });
   } catch (err) {
     next(err);
   }

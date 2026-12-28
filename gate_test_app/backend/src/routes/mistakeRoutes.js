@@ -30,9 +30,18 @@ router.get("/", requireAuth, async (req, res, next) => {
       }),
       getActiveHiddenQuestionSets(req.user._id),
     ]);
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 100));
+    const allMistakes = (data.mistakes || []).map((m) => redactQuestionDoc(m, idSet));
+    const total = allMistakes.length;
+    const pagedMistakes = allMistakes.slice((page - 1) * limit, page * limit);
     res.json({
       ...data,
-      mistakes: (data.mistakes || []).map((m) => redactQuestionDoc(m, idSet)),
+      mistakes: pagedMistakes,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
       unattempted: (data.unattempted || []).map((u) => redactQuestionDoc(u, idSet)),
     });
   } catch (err) {

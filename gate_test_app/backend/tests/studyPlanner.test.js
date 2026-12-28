@@ -137,5 +137,27 @@ describe("Intelligent GATE Study & Spaced-Repetition Revision Planner", () => {
     expect(po.upcomingTests).toBeTruthy();
     expect(po.dailyGoalProgress).toBeTruthy();
     expect(po.dailyGoalProgress.targetMinutes).toBe(150);
+
+    // 7. Regression checks: monotonic spaced-repetition stages per topic & no fake accuracy for unattempted topics
+    const stageOrder = { INITIAL: 0, DAY_1: 1, DAY_3: 2, DAY_7: 3, DAY_15: 4, DAY_30: 5 };
+    const seenMaxStage = new Map();
+    const sortedPlanTasks = [...(plan.tasks || [])]
+      .filter((t) => t.revisionStage && stageOrder[t.revisionStage] !== undefined)
+      .sort((a, b) => (a.day || 0) - (b.day || 0));
+    for (const t of sortedPlanTasks) {
+      const rank = stageOrder[t.revisionStage];
+      const prev = seenMaxStage.get(t.topic);
+      if (prev === undefined) {
+        expect(rank).toBe(0);
+      } else {
+        expect(rank).toBeGreaterThanOrEqual(prev);
+      }
+      seenMaxStage.set(t.topic, Math.max(prev ?? 0, rank));
+    }
+    const { buildStudentMlProfile } = await import("../src/services/mlClientService.js");
+    const prof = await buildStudentMlProfile((await StudyPlan.findById(plan._id)).userId);
+    for (const tp of prof.topic_performance) {
+      expect(tp.attempts).toBeGreaterThan(0);
+    }
   });
 });

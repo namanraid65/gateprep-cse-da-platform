@@ -1,6 +1,7 @@
 import express from "express";
 import { z } from "zod";
-import { Question } from "../models/Question.js";
+import { Question, REVIEW_STATUSES } from "../models/Question.js";
+import { recordAdminAuditLog } from "../models/AdminAuditLog.js";
 import { SyllabusConfig } from "../models/SyllabusConfig.js";
 import { User } from "../models/User.js";
 import { requireAuth, requireAdmin } from "../middleware/auth.js";
@@ -13,6 +14,7 @@ import {
 } from "../services/syllabusService.js";
 import { parseNatRanges } from "../services/gradingService.js";
 import { getActiveHiddenQuestionSets, redactQuestionDoc } from "../services/activeAttemptGuard.js";
+import { isOfficialCs2027Entry } from "../services/cs2027SyllabusAllowlist.js";
 
 const router = express.Router();
 
@@ -313,12 +315,13 @@ router.get("/meta/weightage-analysis", requireAuth, async (req, res, next) => {
       subjTotalQs.set(sName, 0);
     }
 
-    for (const p of winPapers) {
+    for (let pIdx = 0; pIdx < winPapers.length; pIdx++) {
+      const p = winPapers[pIdx];
       const paperSubjMarks = new Map();
       for (const q of p.items) {
         if (disabledSubjects.has(q.subject) || disabledSubtopics.has(q.subtopic)) continue;
         if (!subjPaperMarks.has(q.subject)) {
-          subjPaperMarks.set(q.subject, new Array(winPapers.indexOf(p)).fill(0));
+          subjPaperMarks.set(q.subject, new Array(pIdx).fill(0));
           subjTotalQs.set(q.subject, 0);
         }
         const m = q.marks || 0;
@@ -424,6 +427,29 @@ router.get("/meta/weightage-analysis", requireAuth, async (req, res, next) => {
   }
 });
 
+// Admin academic audit summary by reviewStatus, difficultySource, and CS eligibility
+router.get("/meta/audit-summary", requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const [byReview, byDifficultySource, bySourceType, eligibleCount, ineligibleCount] = await Promise.all([
+      Question.aggregate([{ $group: { _id: { $ifNull: ["$reviewStatus", "Verified"] }, count: { $sum: 1 } } }]),
+      Question.aggregate([{ $group: { _id: { $ifNull: ["$difficultySource", "Estimated"] }, count: { $sum: 1 } } }]),
+      Question.aggregate([{ $group: { _id: "$sourceType", count: { $sum: 1 } } }]),
+      Question.countDocuments({ csSyllabusEligible: true, isValidated: true }),
+      Question.countDocuments({ csSyllabusEligible: false }),
+    ]);
+    res.json({
+      byReviewStatus: Object.fromEntries(byReview.map((r) => [r._id, r.count])),
+      byDifficultySource: Object.fromEntries(byDifficultySource.map((r) => [r._id, r.count])),
+      bySourceType: Object.fromEntries(bySourceType.map((r) => [r._id, r.count])),
+      eligibleActiveCount: eligibleCount,
+      ineligiblePreservedCount: ineligibleCount,
+      note: "Structural/automated checks do not replace academic subject-matter verification.",
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Count matching questions for Custom Test preview
 router.get("/meta/count", requireAuth, async (req, res, next) => {
   try {
@@ -453,15 +479,41 @@ router.get("/meta/count", requireAuth, async (req, res, next) => {
   }
 });
 
-// Bookmarked questions list (must appear before /:id routes)
+// Bookmarked questions list (paginated, must appear before /:id routes)
 router.get("/bookmarks/list", requireAuth, async (req, res, next) => {
   try {
-    const [user, { idSet }] = await Promise.all([
-      User.findById(req.user._id).populate("bookmarks").lean(),
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+    const isAdmin = req.user?.role === "admin";
+    const [userDoc, { idSet }] = await Promise.all([
+      User.findById(req.user._id).select("bookmarks").lean(),
       getActiveHiddenQuestionSets(req.user._id),
     ]);
-    const bookmarks = (user?.bookmarks || []).map((q) => redactQuestionDoc(q, idSet));
-    res.json({ bookmarks });
+    const bookmarkIds = userDoc?.bookmarks || [];
+    const totalIds = bookmarkIds.length;
+    if (totalIds === 0) {
+      return res.json({ bookmarks: [], total: 0, page, limit, totalPages: 1 });
+    }
+    const qFilter = {
+      _id: { $in: bookmarkIds },
+      ...(isAdmin ? {} : { isValidated: true }),
+    };
+    const [docs, total] = await Promise.all([
+      Question.find(qFilter)
+        .sort({ year: -1, createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Question.countDocuments(qFilter),
+    ]);
+    const bookmarks = docs.map((q) => redactQuestionDoc(q, idSet));
+    res.json({
+      bookmarks,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    });
   } catch (err) {
     next(err);
   }
@@ -470,17 +522,17 @@ router.get("/bookmarks/list", requireAuth, async (req, res, next) => {
 // Browse Question Bank (paginated, filterable, respects active syllabus & stream by default)
 router.get("/", requireAuth, async (req, res, next) => {
   try {
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
     if (req.query.stream && req.query.stream !== "CS") {
       return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
     }
     const stream = "CS";
     const config = await getActiveSyllabusConfig(stream);
-    const inSyllabusClauses =
-      req.query.includeOutOfSyllabus === "true" ? [] : getInSyllabusMongoConditions(config);
+    const includeOos = req.query.includeOutOfSyllabus === "true";
+    const inSyllabusClauses = includeOos ? [] : getInSyllabusMongoConditions(config);
     const query = {
-      streams: stream,
+      ...(includeOos ? {} : { streams: stream }),
       ...(inSyllabusClauses.length ? { $and: [...inSyllabusClauses] } : {}),
     };
     if (req.query.subject) query.subject = req.query.subject;
@@ -490,8 +542,17 @@ router.get("/", requireAuth, async (req, res, next) => {
     if (req.query.qtype) query.qtype = req.query.qtype;
     if (req.query.sourceType) query.sourceType = req.query.sourceType;
     if (req.query.year) query.year = Number(req.query.year);
-    if (req.query.validated === "false") query.isValidated = false;
-    else if (req.query.validated === "true") query.isValidated = true;
+    const isAdmin = req.user?.role === "admin";
+    if (!isAdmin && (req.query.validated === "false" || req.query.validated === "all")) {
+      return res.status(403).json({ error: "Unvalidated questions are restricted to administrators." });
+    }
+    if (isAdmin) {
+      if (req.query.validated === "false") query.isValidated = false;
+      else if (req.query.validated === "true") query.isValidated = true;
+      else if (req.query.validated !== "all") query.isValidated = true;
+    } else {
+      query.isValidated = true;
+    }
 
     if (req.query.search) {
       const rx = new RegExp(String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
@@ -512,6 +573,7 @@ router.get("/", requireAuth, async (req, res, next) => {
       items: items.map((q) => redactQuestionDoc(q, idSet)),
       total,
       page,
+      limit,
       totalPages: Math.max(1, Math.ceil(total / limit)),
     });
   } catch (err) {
@@ -583,15 +645,28 @@ router.post("/", requireAuth, requireAdmin, async (req, res, next) => {
 
     const uid = `${d.sourceType === "AI_GENERATED" ? "AI" : "MAN"}|${Date.now()}|${Math.floor(Math.random() * 9000 + 1000)}`;
     const isAi = d.sourceType === "AI_GENERATED";
+    const inOfficialSyllabus = isOfficialCs2027Entry(d.subject.trim(), d.topic.trim(), d.subtopic.trim());
 
     const doc = await Question.create({
       uid,
-      streams: d.streams,
+      streams: inOfficialSyllabus ? d.streams : [],
+      csSyllabusEligible: inOfficialSyllabus,
+      eligibilityNote: inOfficialSyllabus
+        ? ""
+        : "Flagged: (subject, topic, subtopic) is outside the official GATE 2027 CS syllabus allowlist.",
       sourceType: d.sourceType,
-      // Enforce requirement: AI-generated questions must be independently validated before entering active test bank
-      isValidated: !isAi,
-      validatedBy: isAi ? "Pending Independent Review" : req.user.name,
-      validationNotes: isAi ? "Awaiting independent verification before live test eligibility" : "Manually added and verified",
+      // Enforce requirement: AI-generated OR non-allowlisted questions must NOT silently become validated & live
+      isValidated: !isAi && inOfficialSyllabus,
+      validatedBy: isAi
+        ? "Pending Independent Review"
+        : inOfficialSyllabus
+        ? req.user.name
+        : "Pending Syllabus Classification Review",
+      validationNotes: isAi
+        ? "Awaiting independent verification before live test eligibility"
+        : inOfficialSyllabus
+        ? "Manually added and verified"
+        : "Flagged outside official GATE 2027 CS syllabus allowlist",
       subject: d.subject.trim(),
       topic: d.topic.trim(),
       subtopic: d.subtopic.trim(),
@@ -615,6 +690,15 @@ router.post("/", requireAuth, requireAdmin, async (req, res, next) => {
       createdBy: req.user._id,
     });
 
+    await recordAdminAuditLog({
+      adminUser: req.user,
+      action: "QUESTION_CREATE",
+      targetType: "QUESTION",
+      targetId: doc.uid,
+      reason: isAi ? "AI-generated question queued for independent review" : "Manual question created",
+      afterSummary: { sourceType: doc.sourceType, isValidated: doc.isValidated, subject: doc.subject, subtopic: doc.subtopic },
+    });
+
     res.status(201).json({ question: doc });
   } catch (err) {
     next(err);
@@ -626,6 +710,11 @@ router.post("/:id/validate", requireAuth, requireAdmin, async (req, res, next) =
   try {
     const q = await Question.findById(req.params.id);
     if (!q) return res.status(404).json({ error: "Question not found" });
+    if (q.createdBy && q.createdBy.toString() === req.user._id.toString()) {
+      return res.status(403).json({
+        error: "Administrators cannot validate questions they created. Independent review by another administrator is required.",
+      });
+    }
     const checks = [];
     if (q.stemHtml.trim().length < 10) checks.push("Stem too short");
     if (q.explanationHtml.trim().length < 10) checks.push("Explanation too short");
@@ -652,31 +741,140 @@ router.post("/:id/validate", requireAuth, requireAdmin, async (req, res, next) =
     if (checks.length > 0) {
       return res.status(400).json({ error: `Validation checks failed: ${checks.join(", ")}` });
     }
+    const inOfficial = isOfficialCs2027Entry(q.subject, q.topic, q.subtopic);
     q.isValidated = true;
+    q.csSyllabusEligible = inOfficial;
+    q.streams = inOfficial ? ["CS"] : [];
+    q.eligibilityNote = inOfficial
+      ? ""
+      : "Validated for reference only; outside official GATE 2027 CS syllabus allowlist.";
     q.validatedBy = req.user.name;
+    q.adminEdited = true;
+    q.reviewStatus = "Verified";
+    q.reviewedAt = new Date();
     q.validationNotes = req.body?.notes || "Independently verified and promoted to active practice bank";
     await q.save();
+    await recordAdminAuditLog({
+      adminUser: req.user,
+      action: "QUESTION_VALIDATE",
+      targetType: "QUESTION",
+      targetId: q.uid,
+      reason: q.validationNotes,
+      afterSummary: { isValidated: q.isValidated, csSyllabusEligible: q.csSyllabusEligible, reviewStatus: q.reviewStatus },
+    });
+
     res.json({ question: q });
   } catch (err) {
     next(err);
   }
 });
 
-// Toggle question bookmark
+const reviewSchema = z.object({
+  reviewStatus: z.enum(REVIEW_STATUSES),
+  reason: z.string().min(5).max(600),
+  newAnswerKey: z.string().min(1).max(120).optional(),
+  difficulty: z.enum(["Easy", "Medium", "Hard"]).optional(),
+  difficultySource: z.enum(["Estimated", "Measured"]).optional(),
+});
+
+// Academic verification & traceable correction workflow (requires independent admin reviewer)
+router.patch("/:id/review", requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const parsed = reviewSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid review payload" });
+    }
+    const q = await Question.findById(req.params.id);
+    if (!q) return res.status(404).json({ error: "Question not found" });
+
+    // Prevent question creator from approving or modifying review status of their own content
+    if (q.createdBy && q.createdBy.toString() === req.user._id.toString()) {
+      return res.status(403).json({
+        error: "Question creators cannot independently verify or change the answer key of their own questions.",
+      });
+    }
+
+    const d = parsed.data;
+    const prevStatus = q.reviewStatus || "Verified";
+    const prevKey = q.answerKey;
+    let nextKey = prevKey;
+
+    if (d.newAnswerKey && d.newAnswerKey.trim() !== prevKey) {
+      nextKey = d.newAnswerKey.trim();
+      const isMta = /mta|marks\s*to\s*all/i.test(nextKey);
+      if (!isMta) {
+        if (q.qtype === "MCQ" && !/^[A-D](\s+OR\s+[A-D])*$/i.test(nextKey)) {
+          return res.status(400).json({ error: "Invalid MCQ answerKey format" });
+        }
+        if (q.qtype === "MSQ" && !/^[A-D](\s*[;,]\s*[A-D])*$/i.test(nextKey)) {
+          return res.status(400).json({ error: "Invalid MSQ answerKey format" });
+        }
+        if (q.qtype === "NAT") {
+          const rng = parseNatRanges(nextKey);
+          if (!rng.ranges.length) return res.status(400).json({ error: "Invalid NAT range format" });
+          q.natMin = Math.min(...rng.ranges.map((r) => r[0]));
+          q.natMax = Math.max(...rng.ranges.map((r) => r[1]));
+        }
+      }
+      q.answerKey = nextKey;
+    }
+
+    q.version = Number(q.version || 1) + 1;
+    q.reviewStatus = d.reviewStatus;
+    q.reviewReason = d.reason.trim();
+    q.reviewedAt = new Date();
+    q.validatedBy = req.user.name;
+    q.adminEdited = true;
+    // Automatically pull non-Verified items out of live standard tests (preserve record!)
+    q.isValidated = d.reviewStatus === "Verified";
+    if (d.difficulty) q.difficulty = d.difficulty;
+    if (d.difficultySource) q.difficultySource = d.difficultySource;
+
+    q.correctionHistory.push({
+      version: q.version,
+      previousStatus: prevStatus,
+      newStatus: d.reviewStatus,
+      previousAnswerKey: prevKey,
+      newAnswerKey: nextKey,
+      reason: d.reason.trim(),
+      reviewedBy: req.user.name,
+      reviewedAt: q.reviewedAt,
+    });
+    if (q.correctionHistory.length > 30) {
+      q.correctionHistory = q.correctionHistory.slice(-30);
+    }
+    await q.save();
+
+    await recordAdminAuditLog({
+      adminUser: req.user,
+      action: "QUESTION_REVIEW",
+      targetType: "QUESTION",
+      targetId: q.uid,
+      reason: d.reason.trim(),
+      beforeSummary: { reviewStatus: prevStatus, answerKey: prevKey },
+      afterSummary: { reviewStatus: q.reviewStatus, answerKey: q.answerKey, version: q.version, isValidated: q.isValidated },
+    });
+
+    res.json({ question: q });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Toggle question bookmark atomically (avoids lost updates under concurrent clicks)
 router.post("/:id/bookmark", requireAuth, async (req, res, next) => {
   try {
-    const q = await Question.findById(req.params.id).select("_id");
+    const q = await Question.findById(req.params.id).select("_id").lean();
     if (!q) return res.status(404).json({ error: "Question not found" });
 
     const idStr = q._id.toString();
-    const exists = req.user.bookmarks.some((b) => b.toString() === idStr);
-    if (exists) {
-      req.user.bookmarks = req.user.bookmarks.filter((b) => b.toString() !== idStr);
-    } else {
-      req.user.bookmarks.push(q._id);
-    }
-    await req.user.save();
-    res.json({ bookmarked: !exists, bookmarks: req.user.bookmarks });
+    const exists = (req.user.bookmarks || []).some((b) => b.toString() === idStr);
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      exists ? { $pull: { bookmarks: q._id } } : { $addToSet: { bookmarks: q._id } },
+      { returnDocument: "after", select: "bookmarks" }
+    ).lean();
+    res.json({ bookmarked: !exists, bookmarks: updatedUser?.bookmarks || [] });
   } catch (err) {
     next(err);
   }

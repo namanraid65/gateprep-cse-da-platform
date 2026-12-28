@@ -46,7 +46,7 @@ const completionRuleSchema = new mongoose.Schema(
 
 const syllabusProgressSchema = new mongoose.Schema(
   {
-    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     stream: { type: String, enum: ["CS"], required: true, default: "CS" },
     overallTargetDate: { type: Date, default: null },
     subjectTargets: { type: Map, of: Date, default: {} },

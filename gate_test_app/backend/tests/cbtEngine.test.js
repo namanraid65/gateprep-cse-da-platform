@@ -7,6 +7,7 @@ import { Question } from "../src/models/Question.js";
 import { TestAttempt } from "../src/models/TestAttempt.js";
 import { ensureSeeded } from "../src/seed/seedDatabase.js";
 import { checkAndEnforceDeadline } from "../src/services/timerService.js";
+import { gradeItem, hasUserResponse, isValidNatInput } from "../src/services/gradingService.js";
 
 let mongod;
 let app;
@@ -92,7 +93,7 @@ describe("GATE CBT Examination Modes, Edge Cases & Post-Exam Analytics", () => {
     const startRes = await request(app)
       .post("/api/tests/start")
       .set("Authorization", `Bearer ${token}`)
-      .send({ mode: "CUSTOM", stream: "CS", questionCount: 8, durationMinutes: 20 });
+      .send({ mode: "CUSTOM", stream: "CS", questionCount: 8, durationMinutes: 20, replacePrevious: true });
     expect(startRes.status).toBe(201);
     const attemptId = startRes.body.attemptId;
 
@@ -103,16 +104,24 @@ describe("GATE CBT Examination Modes, Edge Cases & Post-Exam Analytics", () => {
       .send({ order: 1, status: "ANSWERED", selectedOption: "Z" });
     expect(badSave.status).toBe(400);
 
+    const startGet = await request(app).get(`/api/tests/${attemptId}`).set("Authorization", `Bearer ${token}`);
+    const buildAns = (it, optLetter) =>
+      it.question?.qtype === "MSQ"
+        ? { selectedOptions: [optLetter] }
+        : it.question?.qtype === "NAT"
+        ? { natAnswer: "42" }
+        : { selectedOption: optLetter };
+
     // Save Q1, mark Q2, jump to index 2 (simulating mid-exam work before refresh/close)
     await request(app)
       .put(`/api/tests/${attemptId}/response`)
       .set("Authorization", `Bearer ${token}`)
-      .send({ order: 1, status: "ANSWERED", selectedOption: "B", timeSpentDelta: 3600, currentQuestionIndex: 2 });
+      .send({ order: 1, status: "ANSWERED", ...buildAns(startGet.body.items[0], "B"), timeSpentDelta: 3600, currentQuestionIndex: 2 });
 
     await request(app)
       .put(`/api/tests/${attemptId}/response`)
       .set("Authorization", `Bearer ${token}`)
-      .send({ order: 2, status: "ANSWERED_AND_MARKED", selectedOption: "A", currentQuestionIndex: 2 });
+      .send({ order: 2, status: "ANSWERED_AND_MARKED", ...buildAns(startGet.body.items[1], "A"), currentQuestionIndex: 2 });
 
     // 1. Resume check via /active & GET /:id (as if user reopened browser)
     const activeRes = await request(app)
@@ -129,7 +138,10 @@ describe("GATE CBT Examination Modes, Edge Cases & Post-Exam Analytics", () => {
       .set("Authorization", `Bearer ${token}`);
     expect(resumed.status).toBe(200);
     expect(resumed.body.attempt.currentQuestionIndex).toBe(2);
-    expect(resumed.body.items[0].selectedOption).toBe("B");
+    const q1Type = startGet.body.items[0].question?.qtype;
+    if (q1Type === "MSQ") expect(resumed.body.items[0].selectedOptions).toEqual(["B"]);
+    else if (q1Type === "NAT") expect(resumed.body.items[0].natAnswer).toBe("42");
+    else expect(resumed.body.items[0].selectedOption).toBe("B");
     expect(resumed.body.items[1].status).toBe("ANSWERED_AND_MARKED");
     // Forged 3600s time delta on a <10s-old exam must be clamped by server
     expect(resumed.body.items[0].timeSpentSeconds).toBeLessThan(30);
@@ -302,10 +314,118 @@ describe("GATE CBT Examination Modes, Edge Cases & Post-Exam Analytics", () => {
     expect(liveDash.status).toBe(200);
     expect(liveDash.body.kpis.totalTests).toBe(1);
     expect(liveDash.body.kpis.studyStreakDays).toBeGreaterThanOrEqual(1);
-    expect(liveDash.body.kpis.syllabusCompletionPct).toBeGreaterThan(0);
-    expect(liveDash.body.readiness.calibrated).toBe(true);
+    expect(liveDash.body.kpis.syllabusCompletionPct).toBe(liveDash.body.syllabusProgress.completionPct);
+    expect(liveDash.body.kpis.learningCount).toBeGreaterThan(0);
+    expect(liveDash.body.readiness.calibrated).toBe(false);
+    expect(liveDash.body.readiness.band).toBe("Insufficient Data");
     expect(liveDash.body.dailyGoal).toBeTruthy();
     expect(liveDash.body.dailyGoal.targetMinutes).toBe(60);
     expect(liveDash.body.upcomingMock).toBeTruthy();
+  });
+
+  it("enforces one active attempt per mode, monotonic clientSeq saves, strict response validation, NAT tolerance precedence & malformed input rejection, and violation deduplication", async () => {
+    const reg2 = await request(app).post("/api/auth/register").send({
+      name: "Engine Hardening User",
+      email: "engine_hardening@test.com",
+      password: "Password123",
+      targetStream: "CS",
+    });
+    const tok2 = reg2.body.token;
+
+    // 1. Multiple active attempt prevention for same (userId, mode)
+    const [a1, a2] = await Promise.all([
+      request(app).post("/api/tests/start").set("Authorization", `Bearer ${tok2}`).send({ mode: "FULL_MOCK", stream: "CS" }),
+      request(app).post("/api/tests/start").set("Authorization", `Bearer ${tok2}`).send({ mode: "FULL_MOCK", stream: "CS" }),
+    ]);
+    const statuses = [a1.status, a2.status].sort();
+    expect(statuses).toEqual([201, 409]);
+    const activeMockId = a1.status === 201 ? a1.body.attemptId : a2.body.attemptId;
+
+    // 2. Concurrent / stale out-of-order response writes via clientSeq
+    const getMock = await request(app).get(`/api/tests/${activeMockId}`).set("Authorization", `Bearer ${tok2}`);
+    const firstMcq = getMock.body.items.find((it) => it.question?.qtype === "MCQ");
+    const saveNewer = await request(app)
+      .put(`/api/tests/${activeMockId}/response`)
+      .set("Authorization", `Bearer ${tok2}`)
+      .send({ order: firstMcq.order, status: "ANSWERED", selectedOption: "B", clientSeq: 10 });
+    expect(saveNewer.status).toBe(200);
+    const saveStale = await request(app)
+      .put(`/api/tests/${activeMockId}/response`)
+      .set("Authorization", `Bearer ${tok2}`)
+      .send({ order: firstMcq.order, status: "ANSWERED", selectedOption: "A", clientSeq: 5 });
+    expect(saveStale.status).toBe(200);
+    expect(saveStale.body.staleIgnored).toBe(true);
+    const afterStale = await request(app).get(`/api/tests/${activeMockId}`).set("Authorization", `Bearer ${tok2}`);
+    expect(afterStale.body.items.find((it) => it.order === firstMcq.order).selectedOption).toBe("B");
+
+    // 3. Strict response validation: unexpected fields, conflicting status, cross-type fields, malformed NAT
+    const extraField = await request(app)
+      .put(`/api/tests/${activeMockId}/response`)
+      .set("Authorization", `Bearer ${tok2}`)
+      .send({ order: firstMcq.order, status: "ANSWERED", selectedOption: "B", forgedScore: 100 });
+    expect(extraField.status).toBe(400);
+
+    const conflictStatus = await request(app)
+      .put(`/api/tests/${activeMockId}/response`)
+      .set("Authorization", `Bearer ${tok2}`)
+      .send({ order: firstMcq.order, status: "NOT_ANSWERED", selectedOption: "B" });
+    expect(conflictStatus.status).toBe(400);
+
+    const crossType = await request(app)
+      .put(`/api/tests/${activeMockId}/response`)
+      .set("Authorization", `Bearer ${tok2}`)
+      .send({ order: firstMcq.order, status: "ANSWERED", natAnswer: "42" });
+    expect(crossType.status).toBe(400);
+
+    const natItem = getMock.body.items.find((it) => it.question?.qtype === "NAT");
+    if (natItem) {
+      for (const badNat of [".", "-", "+", "-.", "abc"]) {
+        const resBad = await request(app)
+          .put(`/api/tests/${activeMockId}/response`)
+          .set("Authorization", `Bearer ${tok2}`)
+          .send({ order: natItem.order, status: "ANSWERED", natAnswer: badNat });
+        expect(resBad.status).toBe(400);
+      }
+    }
+
+    // 4. Focus-monitoring strike deduplication (paired TAB_SWITCH + WINDOW_BLUR within 2s counts as 1)
+    const v1 = await request(app)
+      .post(`/api/tests/${activeMockId}/violation`)
+      .set("Authorization", `Bearer ${tok2}`)
+      .send({ type: "TAB_SWITCH", detail: "Tab switch" });
+    const v2 = await request(app)
+      .post(`/api/tests/${activeMockId}/violation`)
+      .set("Authorization", `Bearer ${tok2}`)
+      .send({ type: "WINDOW_BLUR", detail: "Paired blur" });
+    expect(v1.body.tabSwitchCount).toBe(1);
+    expect(v2.body.deduplicated).toBe(true);
+    expect(v2.body.tabSwitchCount).toBe(1);
+
+    const badViol = await request(app)
+      .post(`/api/tests/${activeMockId}/violation`)
+      .set("Authorization", `Bearer ${tok2}`)
+      .send({ type: "TAB_SWITCH", extra: "bad" });
+    expect(badViol.status).toBe(400);
+
+    // 5. Explicit replacePrevious: true safely submits previous active attempt without losing history
+    const replaced = await request(app)
+      .post("/api/tests/start")
+      .set("Authorization", `Bearer ${tok2}`)
+      .send({ mode: "FULL_MOCK", stream: "CS", replacePrevious: true });
+    expect(replaced.status).toBe(201);
+    const oldAttempt = await TestAttempt.findById(activeMockId).lean();
+    expect(oldAttempt.status).toBe("SUBMITTED");
+
+    // 6. NAT tolerance precedence & boundary checks + malformed input rejection
+    const natQ = { _id: new mongoose.Types.ObjectId(), answerKey: "10.0", natTolerance: 0.01 };
+    expect(gradeItem({ order: 1, qtype: "NAT", marks: 2, negativeMarks: 0, natAnswer: "10.05" }, natQ, { natTolerance: 0.05 }).isCorrect).toBe(true);
+    expect(gradeItem({ order: 1, qtype: "NAT", marks: 2, negativeMarks: 0, natAnswer: "10.051" }, natQ, { natTolerance: 0.05 }).isCorrect).toBe(false);
+    expect(gradeItem({ order: 1, qtype: "NAT", marks: 2, negativeMarks: 0, natAnswer: "10.008" }, natQ, { natTolerance: 0 }).isCorrect).toBe(false);
+    expect(gradeItem({ order: 1, qtype: "NAT", marks: 2, negativeMarks: 0, natAnswer: "10.008" }, natQ, {}).isCorrect).toBe(true);
+    expect(gradeItem({ order: 1, qtype: "NAT", marks: 2, negativeMarks: 0, natAnswer: "-3.50" }, { _id: natQ._id, answerKey: "-3.5", natTolerance: 0.01 }, {}).isCorrect).toBe(true);
+    for (const bad of ["", " ", ".", "-", "+", "-.", "+.", "1e2", "abc"]) {
+      expect(isValidNatInput(bad)).toBe(false);
+      expect(hasUserResponse({ qtype: "NAT", natAnswer: bad })).toBe(false);
+    }
   });
 });

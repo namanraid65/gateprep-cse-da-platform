@@ -50,8 +50,9 @@ export default function DashboardPage() {
     setLoading(true);
     setError("");
     try {
+      const tzOffsetMinutes = -new Date().getTimezoneOffset();
       const [overviewRes, activeRes] = await Promise.all([
-        apiRequest(`/analytics/overview?stream=${stream}`),
+        apiRequest(`/analytics/overview?stream=${stream}&tzOffsetMinutes=${tzOffsetMinutes}`),
         apiRequest("/tests/active").catch(() => ({ activeAttempts: [] })),
       ]);
       setData(overviewRes);
@@ -217,6 +218,9 @@ export default function DashboardPage() {
                 : kpis.studiedToday
                 ? "Active Today"
                 : "0-Day Streak — Start Today"}
+              {kpis.lastActiveStudyDate && (
+                <span className="font-normal text-[11px] opacity-80">· Last: {kpis.lastActiveStudyDate}</span>
+              )}
             </div>
           </div>
 
@@ -230,36 +234,41 @@ export default function DashboardPage() {
               }`}
             >
               {readiness.calibrated
-                ? `${readiness.projectedScore}/${readiness.maxScore} · ${readiness.band}`
-                : "Not Calibrated Yet"}
+                ? `${readiness.projectedScore}/${readiness.maxScore} · ${readiness.band} (${readiness.confidence || "Low"} Confidence)`
+                : "Insufficient Data"}
             </span>
           </div>
         </div>
 
-        {/* Urgent Resume Interrupted Examination Banner */}
-        {activeTests.length > 0 && (
-          <div className="bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 dark:border-amber-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-            <div className="space-y-0.5">
-              <div className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
-                Interrupted Examination In Progress · Resume Available
+        {/* Urgent Resume Interrupted Session Banner */}
+        {activeTests.length > 0 && (() => {
+          const act = activeTests[0];
+          const isPrac = Boolean(act.isPracticeMode) || (act.mode !== "FULL_MOCK" && act.mode !== "PYQ_PAPER");
+          const secs = isPrac ? act.elapsedSeconds || 0 : act.remainingSeconds || 0;
+          return (
+            <div className="bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 dark:border-amber-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                  {isPrac ? "Practice Session In Progress · Resume Available" : "Interrupted Examination In Progress · Resume Available"}
+                </div>
+                <div className="text-sm font-bold text-slate-900 dark:text-white">{act.title}</div>
+                <div className="text-xs text-slate-600 dark:text-slate-300">
+                  Answered {act.answeredCount}/{act.questionCount} Qs ·{" "}
+                  <strong>
+                    {Math.floor(secs / 60)}m {secs % 60}s
+                  </strong>{" "}
+                  {isPrac ? "elapsed (untimed practice)" : "left on server timer"}
+                </div>
               </div>
-              <div className="text-sm font-bold text-slate-900 dark:text-white">{activeTests[0].title}</div>
-              <div className="text-xs text-slate-600 dark:text-slate-300">
-                Answered {activeTests[0].answeredCount}/{activeTests[0].questionCount} Qs ·{" "}
-                <strong>
-                  {Math.floor((activeTests[0].remainingSeconds || 0) / 60)}m {(activeTests[0].remainingSeconds || 0) % 60}s
-                </strong>{" "}
-                left on server timer
-              </div>
+              <Link
+                to={`/exam/${act._id}`}
+                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" /> {isPrac ? "Resume Practice" : "Resume Exam"}
+              </Link>
             </div>
-            <Link
-              to={`/exam/${activeTests[0]._id}`}
-              className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" /> Resume Exam
-            </Link>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ==================== 1. WHAT HAVE I ACHIEVED? ==================== */}
         <section aria-labelledby="dash-achieved-heading" className="space-y-3">
@@ -310,18 +319,18 @@ export default function DashboardPage() {
                 <Compass className="w-4 h-4 text-emerald-600" />
               </div>
               <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                {readiness.calibrated ? `${readiness.projectedScore} / ${readiness.maxScore}` : "Unassessed"}
+                {readiness.calibrated ? `~${readiness.projectedScore} / ${readiness.maxScore}` : "Insufficient Data"}
               </div>
               <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-emerald-600 rounded-full transition-all"
-                  style={{ width: `${Math.min(100, readiness.projectedScore || 0)}%` }}
+                  style={{ width: `${Math.min(100, readiness.calibrated ? readiness.projectedScore || 0 : 0)}%` }}
                 />
               </div>
               <div className="text-xs text-slate-500">
                 {readiness.calibrated
-                  ? `${readiness.band} (${readiness.coveredSubjects}/${readiness.totalSubjects} subjects tested)`
-                  : `Attempt tests to project GATE ${stream} score`}
+                  ? `${readiness.band} · ${readiness.confidence} confidence (${readiness.coveredSubjects}/${readiness.totalSubjects} subjects, ${readiness.fullMocksCompleted || 0} full mock${readiness.fullMocksCompleted === 1 ? "" : "s"}). Estimate only.`
+                  : readiness.reason || `Attempt more tests to assess GATE ${stream} readiness`}
               </div>
             </div>
 
@@ -333,7 +342,8 @@ export default function DashboardPage() {
               </div>
               <div className="text-2xl font-bold text-slate-900 dark:text-white">{kpis.totalTests || 0}</div>
               <div className="text-xs text-slate-500">
-                {kpis.totalQuestionsSolved || 0} total questions solved · Avg {kpis.averageScorePct || 0}%
+                {kpis.totalQuestionsSolved || 0} attempted · Question coverage:{" "}
+                <strong>{kpis.uniqueCoveragePct || 0}%</strong> ({kpis.uniqueQuestionsAttempted || 0}/{kpis.totalBankQuestions || 0})
               </div>
             </div>
 
@@ -362,7 +372,7 @@ export default function DashboardPage() {
                 to="/practice"
                 className="px-4 py-2 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-bold flex items-center gap-1.5 shrink-0"
               >
-                <Play className="w-3.5 h-3.5" /> Start First Diagnostic
+                <BookOpen className="w-3.5 h-3.5" /> Browse Topic Practice
               </Link>
             </div>
           )}
@@ -380,9 +390,32 @@ export default function DashboardPage() {
               <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-blue-700 dark:text-blue-400" /> Today
               </h3>
-              <Link to="/study-planner" className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline">
-                Study Planner →
-              </Link>
+              <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  disabled={startingKey === "daily_challenge"}
+                  onClick={async () => {
+                    setStartingKey("daily_challenge");
+                    try {
+                      const res = await apiRequest("/daily-challenge/start", { method: "POST", body: {} });
+                      if (res?.attemptId) navigate(`/exam/${res.attemptId}`);
+                    } catch (err) {
+                      setError(err?.message || "Could not start today's challenge");
+                    } finally {
+                      setStartingKey("");
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-blue-900 hover:bg-blue-800 text-white transition disabled:opacity-60"
+                >
+                  {startingKey === "daily_challenge" ? "Starting..." : "Daily 5-Q Challenge"}
+                </button>
+                <Link to="/formula-book" className="text-blue-700 dark:text-blue-400 hover:underline">
+                  Formula Book
+                </Link>
+                <Link to="/study-planner" className="text-blue-700 dark:text-blue-400 hover:underline">
+                  Study Planner →
+                </Link>
+              </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
               {/* 1. Due Mistake Revisions */}
@@ -451,6 +484,8 @@ export default function DashboardPage() {
                   <p className="text-[11px] text-slate-500">
                     {primaryWeakTopic
                       ? `Up to 15 practice Qs on ${primaryWeakTopic.topic} (instant answers).`
+                      : primaryMistakeTopic
+                      ? `Practice up to 15 Qs targeting ${primaryMistakeTopic.topic} (logged mistake).`
                       : dueMistakeCount > 0
                       ? "Practice up to 15 unresolved questions from your Mistake Notebook."
                       : "No weak topic yet — run a 15-Q baseline practice to calibrate."}
@@ -628,7 +663,8 @@ export default function DashboardPage() {
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-bold text-blue-900 dark:text-blue-300 flex items-center gap-1.5">
-                      <BookOpen className="w-3.5 h-3.5 text-blue-600" /> Pending PYQs ({po?.pendingPyqs?.length || 0})
+                      <BookOpen className="w-3.5 h-3.5 text-blue-600" />{" "}
+                      Pending PYQs ({(po?.pendingPyqs?.length || 0) > 3 ? `top 3 of ${po.pendingPyqs.length}` : po?.pendingPyqs?.length || 0})
                     </span>
                     <Link to="/pyqs" className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline">
                       All Papers →
@@ -776,7 +812,7 @@ export default function DashboardPage() {
                         <div className="min-w-0">
                           <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">{wt.topic}</div>
                           <div className="text-[11px] text-slate-500 truncate">
-                            {wt.subject} · <span className="text-rose-600 font-bold">{wt.accuracy}% acc</span>
+                            {wt.subject} · <span className="text-rose-600 font-bold">{wt.accuracy}% acc</span> ({wt.attempted} Qs)
                           </div>
                         </div>
                         <button
@@ -908,7 +944,7 @@ export default function DashboardPage() {
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
                         <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium">
-                          {t.stream || "CS"} · {t.mode}
+                          {t.stream || "CS"} · {t.mode === "CUSTOM" ? "PRACTICE" : t.mode}
                         </span>
                         <span className="font-bold text-blue-900 dark:text-blue-300">
                           {t.summary?.marksObtained ?? 0} / {t.summary?.maxMarks ?? 0} ({t.summary?.accuracy ?? 0}%)
@@ -939,7 +975,7 @@ export default function DashboardPage() {
                           <td className="py-3 pr-4 font-semibold text-slate-800 dark:text-slate-200">{t.title}</td>
                           <td className="py-3 px-3">
                             <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-medium">
-                              {t.stream || "CS"} · {t.mode}
+                              {t.stream || "CS"} · {t.mode === "CUSTOM" ? "PRACTICE" : t.mode}
                             </span>
                           </td>
                           <td className="py-3 px-3 font-bold text-blue-900 dark:text-blue-300">

@@ -3,17 +3,31 @@ services:
     name: gateprep-platform
     runtime: node
     plan: free
-    buildCommand: cd gate_test_app/frontend && npm install --include=dev && npm run build && cd ../backend && npm install --omit=dev
+    buildCommand: cd gate_test_app/frontend && npm ci --include=dev && npm run build && cd ../backend && npm ci --omit=dev
     startCommand: cd gate_test_app/backend && npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "22"
       - key: JWT_EXPIRES_IN
         value: 7d
       - key: JWT_SECRET
         generateValue: true
       - key: MONGODB_URI
         sync: false
+      - key: CLIENT_ORIGIN
+        sync: false
       - key: GOOGLE_CLIENT_ID
         sync: false
+      - key: ML_SERVICE_URL
+        sync: false
+      - key: ML_SERVICE_API_KEY
+        sync: false
+      - key: BACKUP_ENCRYPTION_KEY
+        sync: false
+      - key: BACKUP_KEEP_COUNT
+        value: "14"
+# Note: Python FastAPI ml_service is intentionally NOT deployed in this free Render Blueprint.
+# The Node.js backend falls back cleanly to MongoDB hybrid retrieval when ML_SERVICE_URL is unset or offline.

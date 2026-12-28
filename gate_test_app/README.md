@@ -98,12 +98,13 @@ Semantic Search / RAG Index: **`sentence-transformers:all-MiniLM-L6-v2`** encodi
 ### Backend (`backend/.env`)
 ```env
 PORT=5000
-JWT_SECRET=your_strong_secret
+JWT_SECRET=your_strong_secret_at_least_32_chars
 JWT_EXPIRES_IN=7d
 MONGODB_URI=mongodb+srv://...   # Optional in dev (auto-uses persistent mongodb-memory-server if empty)
 CLIENT_ORIGIN=http://localhost:5173
 GOOGLE_CLIENT_ID=               # Optional Google OAuth Web Client ID
 ML_SERVICE_URL=http://127.0.0.1:8000
+ML_SERVICE_API_KEY=             # Shared secret matching ml_service/.env
 ```
 
 ### AI/ML Service (`ml_service/.env`)
@@ -115,7 +116,39 @@ LLM_PROVIDER=auto               # auto | groq | openai | ollama | local_rag
 GROQ_API_KEY=                   # Free-tier Groq Llama 3.3 70B support
 OPENAI_API_KEY=                 # Optional OpenAI GPT-4o-mini support
 OLLAMA_BASE_URL=http://localhost:11434/v1
+ML_SERVICE_API_KEY=             # Shared secret required in X-ML-API-Key header
 ```
+
+---
+
+## Database Indexes, Retention Policies & Migrations
+
+### Key Compound Indexes
+- **`questions`**: unique `uid`; `{ subject, topic, subtopic }`; `{ isValidated, streams, csSyllabusEligible, subject, topic, subtopic }`; `{ isValidated, streams, csSyllabusEligible, year: -1 }`; `{ sourceType, isValidated, streams, paperId, year: -1 }`; text search index.
+- **`testattempts`**: `{ userId, createdAt: -1 }`; `{ userId, status, submittedAt: -1 }`; `{ status, mode, deadlineAt }`; partial unique `{ userId, mode }` for `status: "IN_PROGRESS"`.
+- **`mistakeentries`**: unique `{ userId, questionId, stream }`; `{ userId, stream, resolved, nextRevisionAt }`; `{ userId, stream, subject, errorCategory }`; `{ userId, stream, wrongCount: -1, attemptDate: -1 }`.
+- **`mlpredictions`**: `{ userId, createdAt: -1 }`; `{ userId, subject, topic, createdAt: -1 }`.
+- **`recommendations`**: `{ userId, createdAt: -1 }`; `{ userId, source, createdAt: -1 }`.
+- **`aiinteractions`**: `{ userId, createdAt: -1 }`; `{ userId, reportedIncorrect, createdAt: -1 }`.
+- **`studyplans`**: `{ userId, status, createdAt: -1 }`; `{ userId, stream, status, createdAt: -1 }`.
+- **`syllabusprogresses`**: unique `{ userId, stream }`.
+
+### TTL Retention Policies & Array Caps
+- **`MLPrediction`**: auto-expires after **90 days** (`createdAt` TTL index).
+- **`Recommendation`**: auto-expires after **60 days** (`createdAt` TTL index).
+- **`AiInteraction`**: partial TTL expires only **unreported & unrated** chats after **180 days** (`reportedIncorrect: false, helpfulRating: null`). Reported or rated records are kept permanently.
+- **`TestAttempt`, `User`, `Question`, `MistakeEntry`, `StudyPlan`, `SyllabusProgress`**: **No TTL** — student attempts, scores, mistakes, and progress are preserved permanently.
+- **Array caps**: `TestAttempt.proctoring.events` capped at latest **50** events; `MistakeEntry.attemptHistory` capped at latest **50** events (preserving exact `wrongCount` and `attemptCount` totals).
+
+### Idempotent Seeding & Synchronization
+- `ensureSeeded()` diffs **all** raw PYQs (`data/questions_web.json`) and curated CS questions by stable `uid` using one projection query.
+- Missing PYQs or curated items are inserted idempotently without creating duplicates or deleting existing questions.
+- Existing records marked `adminEdited: true` are **skipped** automatically during sync unless invoked explicitly with `npm run seed -- --force-sync`.
+- Mongoose automatically creates missing indexes on startup (`autoIndex: true` in dev; on existing large Atlas production clusters, run `Model.syncIndexes()` once during a maintenance window if `autoIndex` is disabled).
+
+### Deployment (Render Free Tier + Optional ML Service)
+- `render.yaml` deploys the Node API + built React frontend as one web service with `/api/health` checking live MongoDB readiness (`200` connected / `503` disconnected; zero secrets exposed).
+- **ML Service Note:** `render.yaml` does **not** provision the Python FastAPI `ml_service` container automatically. When `ML_SERVICE_URL` is unset or unreachable, the Node backend degrades gracefully using local heuristics, MongoDB hybrid search, and the synchronized Node study planner (`fallback: true`). To enable live FastAPI inference, host `ml_service/` separately (e.g., Render Web Service / Railway) and set matching `ML_SERVICE_URL` and `ML_SERVICE_API_KEY` env vars on the backend.
 
 ---
 

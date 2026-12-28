@@ -42,16 +42,21 @@ export default function RegisterPage() {
         </div>
 
         {error && (
-          <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+          <div
+            role="alert"
+            className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300"
+          >
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold mb-1">Full Name</label>
+            <label htmlFor="reg-name" className="block text-xs font-semibold mb-1">Full Name</label>
             <input
+              id="reg-name"
               type="text"
+              autoComplete="name"
               required
               minLength={2}
               value={name}
@@ -61,9 +66,11 @@ export default function RegisterPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold mb-1">Email</label>
+            <label htmlFor="reg-email" className="block text-xs font-semibold mb-1">Email</label>
             <input
+              id="reg-email"
               type="email"
+              autoComplete="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -76,6 +83,7 @@ export default function RegisterPage() {
             <input
               id="reg-password"
               type="password"
+              autoComplete="new-password"
               required
               minLength={6}
               placeholder="••••••••"

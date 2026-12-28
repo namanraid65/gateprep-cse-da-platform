@@ -1,14 +1,20 @@
 /**
- * Curated, independently verified practice questions covering:
- * Verified GATE CSE Linear Algebra practice questions covering:
- * Subspaces, Span, Basis and Dimension, and LU Decomposition.
+ * Curated practice questions for Linear Algebra:
+ * - LU Decomposition: ELIGIBLE for GATE 2027 CS (`csSyllabusEligible: true`, `streams: ["CS"]`).
+ * - Subspaces, Span, Basis and Dimension: PRESERVED for historical/reference use ONLY;
+ *   excluded from standard GATE 2027 CS syllabus (`csSyllabusEligible: false`, `streams: []`).
  * Tagged strictly as sourceType: "MANUAL_VERIFIED" (NEVER presented as GATE PYQs).
  */
+
+const LA_OOS_NOTE =
+  "Out of GATE 2027 CS syllabus (vector spaces, subspaces, span, basis, dimension). Preserved for historical/reference use only.";
 
 export const CURATED_QUESTIONS = [
   {
     uid: "CURATED|LA|SUB|01",
-    streams: ["CS"],
+    streams: [],
+    csSyllabusEligible: false,
+    eligibilityNote: LA_OOS_NOTE,
     sourceType: "MANUAL_VERIFIED",
     subject: "Engineering Mathematics",
     topic: "Linear Algebra",
@@ -51,7 +57,9 @@ export const CURATED_QUESTIONS = [
   },
   {
     uid: "CURATED|LA|SUB|02",
-    streams: ["CS"],
+    streams: [],
+    csSyllabusEligible: false,
+    eligibilityNote: LA_OOS_NOTE,
     sourceType: "MANUAL_VERIFIED",
     subject: "Engineering Mathematics",
     topic: "Linear Algebra",
@@ -95,7 +103,9 @@ export const CURATED_QUESTIONS = [
   },
   {
     uid: "CURATED|LA|SPAN|01",
-    streams: ["CS"],
+    streams: [],
+    csSyllabusEligible: false,
+    eligibilityNote: LA_OOS_NOTE,
     sourceType: "MANUAL_VERIFIED",
     subject: "Engineering Mathematics",
     topic: "Linear Algebra",
@@ -133,7 +143,9 @@ export const CURATED_QUESTIONS = [
   },
   {
     uid: "CURATED|LA|SPAN|02",
-    streams: ["CS"],
+    streams: [],
+    csSyllabusEligible: false,
+    eligibilityNote: LA_OOS_NOTE,
     sourceType: "MANUAL_VERIFIED",
     subject: "Engineering Mathematics",
     topic: "Linear Algebra",
@@ -179,7 +191,9 @@ export const CURATED_QUESTIONS = [
   },
   {
     uid: "CURATED|LA|BASIS|01",
-    streams: ["CS"],
+    streams: [],
+    csSyllabusEligible: false,
+    eligibilityNote: LA_OOS_NOTE,
     sourceType: "MANUAL_VERIFIED",
     subject: "Engineering Mathematics",
     topic: "Linear Algebra",
@@ -218,7 +232,9 @@ export const CURATED_QUESTIONS = [
   },
   {
     uid: "CURATED|LA|BASIS|02",
-    streams: ["CS"],
+    streams: [],
+    csSyllabusEligible: false,
+    eligibilityNote: LA_OOS_NOTE,
     sourceType: "MANUAL_VERIFIED",
     subject: "Engineering Mathematics",
     topic: "Linear Algebra",
@@ -258,6 +274,8 @@ export const CURATED_QUESTIONS = [
   {
     uid: "CURATED|LA|LU|01",
     streams: ["CS"],
+    csSyllabusEligible: true,
+    eligibilityNote: "In official GATE 2027 CS Linear Algebra syllabus (LU Decomposition).",
     sourceType: "MANUAL_VERIFIED",
     subject: "Engineering Mathematics",
     topic: "Linear Algebra",

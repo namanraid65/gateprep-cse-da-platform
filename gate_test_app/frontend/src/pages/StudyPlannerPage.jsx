@@ -669,7 +669,9 @@ export default function StudyPlannerPage() {
                         {w.topic}
                         {w.subject && w.subject !== w.topic ? ` (${w.subject})` : ""}
                       </span>
-                      <span className="text-rose-700 dark:text-rose-400">· {Math.round(w.accuracy)}% acc</span>
+                      <span className="text-rose-700 dark:text-rose-400">
+                        · {w.accuracy != null && w.attempted !== false ? `${Math.round(w.accuracy)}% acc` : "Unattempted"}
+                      </span>
                       {w.avg_marks > 0 && (
                         <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
                           ~{w.avg_marks}M ({w.appearance_pct || 100}% 5Y)

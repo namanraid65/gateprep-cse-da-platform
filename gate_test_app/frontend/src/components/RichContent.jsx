@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import katex from "katex";
+import "katex/dist/katex.min.css";
 import DOMPurify from "dompurify";
 
 /**
@@ -78,17 +79,19 @@ export function renderRichHtmlWithKatex(rawHtml) {
 
   return DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true, mathMl: true, svg: true },
+    ALLOWED_URI_REGEXP: /^(?:https?:\/\/|\/|data:image\/(?:png|jpe?g|gif|webp);base64,)/i,
     ADD_ATTR: ["target", "rel", "aria-hidden", "focusable", "role", "style", "class", "src", "alt", "width", "height", "viewBox", "preserveAspectRatio", "d", "fill", "stroke", "stroke-width", "xmlns"],
     FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "input", "button", "link", "meta"],
     FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "onfocus", "onanimationstart"],
   });
 }
 
-export default function RichContent({ html, className = "", isCode = false }) {
+function RichContentInner({ html, className = "", isCode = false }) {
   const rendered = useMemo(() => {
     if (!html) return "";
     if (isCode && !/<pre\b/i.test(String(html))) {
-      const esc = String(html)
+      const decoded = decodeMathEntities(String(html)).replace(/&nbsp;/g, " ");
+      const esc = decoded
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;");
@@ -98,3 +101,6 @@ export default function RichContent({ html, className = "", isCode = false }) {
   }, [html, isCode]);
   return <div className={`gate-content ${className}`} dangerouslySetInnerHTML={{ __html: rendered }} />;
 }
+
+const RichContent = React.memo(RichContentInner);
+export default RichContent;

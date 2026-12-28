@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
-  Clock,
   Bookmark,
   Calculator,
   ChevronLeft,
@@ -29,6 +28,7 @@ import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import RichContent, { resolveAssetUrl } from "../components/RichContent";
 import ScientificCalculatorModal from "../components/ScientificCalculatorModal";
+import ExamTimer from "../components/ExamTimer";
 
 const STATUS_BADGE = {
   NOT_VISITED: "bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700",
@@ -38,13 +38,13 @@ const STATUS_BADGE = {
   ANSWERED_AND_MARKED: "bg-purple-600 text-white border-2 border-emerald-400 rounded-full ring-2 ring-emerald-400/70",
 };
 
-function formatSeconds(sec) {
-  const s = Math.max(0, Math.floor(sec));
-  const h = String(Math.floor(s / 3600)).padStart(2, "0");
-  const m = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
-  const r = String(s % 60).padStart(2, "0");
-  return `${h}:${m}:${r}`;
-}
+const STATUS_LABEL = {
+  NOT_VISITED: "Not visited",
+  NOT_ANSWERED: "Not answered",
+  ANSWERED: "Answered",
+  MARKED_FOR_REVIEW: "Marked for review",
+  ANSWERED_AND_MARKED: "Answered and marked for review",
+};
 
 export default function ExamCbtPage() {
   const { attemptId } = useParams();
@@ -55,7 +55,6 @@ export default function ExamCbtPage() {
   const [attempt, setAttempt] = useState(null);
   const [items, setItems] = useState([]);
   const [idx, setIdx] = useState(0);
-  const [remaining, setRemaining] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [submitModal, setSubmitModal] = useState(false);
@@ -85,6 +84,7 @@ export default function ExamCbtPage() {
   const wasFullscreenRef = useRef(!!document.fullscreenElement);
   const fsTransitionUntilRef = useRef(0);
   const draftHydratedRef = useRef(false);
+  const clientSeqRef = useRef(1);
   const offlineQueueKey = `gateprep_exam_queue_${attemptId}`;
 
   const readOfflineQueue = useCallback(() => {
@@ -206,8 +206,6 @@ export default function ExamCbtPage() {
       const srvNow = new Date(data.attempt.serverNow).getTime();
       skewMsRef.current = srvNow - Date.now();
       deadlineMsRef.current = new Date(data.attempt.deadlineAt).getTime();
-      const rem = Math.max(0, Math.floor((deadlineMsRef.current - (Date.now() + skewMsRef.current)) / 1000));
-      setRemaining(rem);
       setProctorCount(data.attempt.proctoring?.tabSwitchCount || 0);
       setMaxStrikes(data.attempt.proctoring?.maxTabSwitches || 3);
 
@@ -241,24 +239,9 @@ export default function ExamCbtPage() {
     }
   }, [attemptId, flushOfflineQueue, navigate, writeOfflineQueue]);
 
-  // Live timer: strict countdown + auto-submit for FULL_MOCK / PYQ_PAPER; elapsed timer (no auto-submit) for Practice
+  // Periodic server clock sync & offline-queue flush (1s visual tick is isolated inside <ExamTimer />)
   useEffect(() => {
     if (!attempt || attempt.status !== "IN_PROGRESS") return;
-    const isPractice = Boolean(attempt.isPracticeMode) || (attempt.mode !== "FULL_MOCK" && attempt.mode !== "PYQ_PAPER");
-    const startedMs = attempt.startedAt ? new Date(attempt.startedAt).getTime() : Date.now();
-
-    const tick = setInterval(() => {
-      const serverNowEst = Date.now() + skewMsRef.current;
-      if (isPractice) {
-        setRemaining(Math.max(0, Math.floor((serverNowEst - startedMs) / 1000)));
-      } else {
-        const sec = Math.max(0, Math.floor((deadlineMsRef.current - serverNowEst) / 1000));
-        setRemaining(sec);
-        if (sec <= 0 && !autoSubmitTriggeredRef.current) {
-          handleSubmitExam();
-        }
-      }
-    }, 1000);
 
     const serverSync = setInterval(async () => {
       try {
@@ -282,11 +265,10 @@ export default function ExamCbtPage() {
     window.addEventListener("online", onOnline);
 
     return () => {
-      clearInterval(tick);
       clearInterval(serverSync);
       window.removeEventListener("online", onOnline);
     };
-  }, [attempt, attemptId, flushOfflineQueue, handleSubmitExam, navigate, writeOfflineQueue]);
+  }, [attempt, attemptId, flushOfflineQueue, navigate, writeOfflineQueue]);
 
   // Enter native browser fullscreen safely without ever blocking exam controls if Fullscreen API is unavailable/declined
   const enterFullscreen = useCallback((skipFullscreenRequest = false) => {
@@ -301,11 +283,11 @@ export default function ExamCbtPage() {
             setIsFullscreen(true);
           })
           .catch(() => {
-            setNotice("Fullscreen unavailable in this browser view — proctored window monitoring remains active.");
+            setNotice("Fullscreen unavailable in this browser view — focus & activity monitoring remains active.");
           });
       }
     } catch {
-      setNotice("Fullscreen unavailable in this browser view — proctored window monitoring remains active.");
+      setNotice("Fullscreen unavailable in this browser view — focus & activity monitoring remains active.");
     }
   }, []);
 
@@ -343,7 +325,7 @@ export default function ExamCbtPage() {
             remainingWarnings: res.remainingWarnings,
           });
         } else {
-          setNotice("Copying or developer tools are disabled during a proctored exam.");
+          setNotice("Copying or developer tools are disabled during a monitored full-length exam.");
         }
       } catch {
         // Ignore transient network failures
@@ -362,8 +344,10 @@ export default function ExamCbtPage() {
       }
     };
 
+    let blurTimer = null;
     const onWindowBlur = () => {
-      setTimeout(() => {
+      if (blurTimer) clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
         if (Date.now() < fsTransitionUntilRef.current) return;
         if (!autoSubmitTriggeredRef.current && (document.hidden || !document.hasFocus())) {
           reportViolation("WINDOW_BLUR", "Moved focus to another window or application");
@@ -418,6 +402,7 @@ export default function ExamCbtPage() {
     window.addEventListener("beforeunload", onBeforeUnload);
 
     return () => {
+      if (blurTimer) clearTimeout(blurTimer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("blur", onWindowBlur);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
@@ -465,11 +450,12 @@ export default function ExamCbtPage() {
       const payload = {
         order: currentItem.order,
         status: nextStatus,
-        selectedOption: selOpt,
-        selectedOptions: selOpts,
-        natAnswer: natVal,
+        selectedOption: currentItem.question?.qtype === "MCQ" ? selOpt : "",
+        selectedOptions: currentItem.question?.qtype === "MSQ" ? selOpts : [],
+        natAnswer: currentItem.question?.qtype === "NAT" ? natVal : "",
         timeSpentDelta: deltaSec,
         currentQuestionIndex: idx,
+        clientSeq: ++clientSeqRef.current,
       };
       setItems((prev) =>
         prev.map((it, i) =>
@@ -494,6 +480,9 @@ export default function ExamCbtPage() {
         .catch((err) => {
           if (err.status === 409 && err.data?.locked) {
             navigate(`/result/${attemptId}`, { replace: true });
+          } else if (err.status >= 400 && err.status < 500) {
+            setSyncState("error");
+            setNotice(err.message || "Could not save response — please check your answer format.");
           } else {
             enqueueOfflineSave(payload);
           }
@@ -521,11 +510,12 @@ export default function ExamCbtPage() {
       const payload = {
         order: currentItem.order,
         status: nextStatus,
-        selectedOption: selOpt,
-        selectedOptions: selOpts,
-        natAnswer: natVal,
+        selectedOption: currentItem.question?.qtype === "MCQ" ? selOpt : "",
+        selectedOptions: currentItem.question?.qtype === "MSQ" ? selOpts : [],
+        natAnswer: currentItem.question?.qtype === "NAT" ? natVal : "",
         timeSpentDelta: deltaSec,
         currentQuestionIndex: idx,
+        clientSeq: ++clientSeqRef.current,
       };
       enqueueOfflineSave(payload);
       const token = getStoredToken();
@@ -598,11 +588,12 @@ export default function ExamCbtPage() {
     const payload = {
       order: currentItem.order,
       status: computedStatus,
-      selectedOption: opt,
-      selectedOptions: optsArr,
-      natAnswer: nat,
+      selectedOption: currentItem.question?.qtype === "MCQ" ? opt : "",
+      selectedOptions: currentItem.question?.qtype === "MSQ" ? optsArr : [],
+      natAnswer: currentItem.question?.qtype === "NAT" ? nat : "",
       timeSpentDelta: deltaSec,
       currentQuestionIndex: nextIndex,
+      clientSeq: ++clientSeqRef.current,
     };
 
     try {
@@ -765,7 +756,7 @@ export default function ExamCbtPage() {
     .split(/[;,]+|\s+OR\s+/i)
     .map((x) => x.trim().toUpperCase())
     .filter(Boolean);
-  const isCriticalTime = !isPractice && remaining <= 300;
+  const startedAtMs = attempt?.startedAt ? new Date(attempt.startedAt).getTime() : Date.now();
 
   return (
     <div className={`h-screen flex flex-col bg-slate-100 dark:bg-slate-950 ${isPractice ? "select-text" : "select-none"}`}>
@@ -780,8 +771,12 @@ export default function ExamCbtPage() {
 
         <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
           <div
+            role="status"
+            aria-live="polite"
             className={`hidden xl:flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border ${
-              syncState === "offline"
+              syncState === "error"
+                ? "bg-rose-900/70 border-rose-500 text-rose-200"
+                : syncState === "offline"
                 ? "bg-amber-900/70 border-amber-500 text-amber-200"
                 : syncState === "saving"
                 ? "bg-blue-900/70 border-blue-500 text-blue-200"
@@ -789,7 +784,13 @@ export default function ExamCbtPage() {
             }`}
             title="Autosave & network sync status"
           >
-            {syncState === "offline" ? "Offline Queued" : syncState === "saving" ? "Saving..." : "Autosaved"}
+            {syncState === "error"
+              ? "Save Error"
+              : syncState === "offline"
+              ? "Offline Queued"
+              : syncState === "saving"
+              ? "Saving..."
+              : "Autosaved"}
           </div>
           {!isPractice && (
             <div
@@ -801,7 +802,7 @@ export default function ExamCbtPage() {
               title="Tab-switch & focus proctoring active"
             >
               {proctorCount > 0 ? <ShieldAlert className="w-3.5 h-3.5 text-amber-400" /> : <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />}
-              <span>Proctored · {proctorCount}/{maxStrikes}</span>
+              <span>Focus Monitor · {proctorCount}/{maxStrikes}</span>
             </div>
           )}
 
@@ -851,22 +852,38 @@ export default function ExamCbtPage() {
 
           <button
             type="button"
+            onClick={() => {
+              if (
+                isPractice ||
+                window.confirm("Return to Dashboard without submitting? Your server exam timer will KEEP RUNNING until you resume or time expires.")
+              ) {
+                navigate("/dashboard");
+              }
+            }}
+            className="flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] sm:text-xs font-semibold shrink-0"
+            title={isPractice ? "Back to Dashboard (progress saved)" : "Leave Exam (server timer keeps running)"}
+          >
+            {isPractice ? "Exit" : "Leave"}
+          </button>
+
+          <button
+            type="button"
             onClick={toggleTheme}
             className="hidden sm:inline-flex p-1.5 rounded bg-blue-900 hover:bg-blue-800"
             title="Toggle theme"
+            aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
           >
-            {dark ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4" />}
+            {dark ? <Sun className="w-4 h-4 text-amber-300" aria-hidden="true" /> : <Moon className="w-4 h-4" aria-hidden="true" />}
           </button>
 
-          <div
-            className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg font-mono text-xs sm:text-sm font-bold flex items-center gap-1.5 sm:gap-2 ${
-              isCriticalTime ? "bg-rose-600 animate-pulse" : "bg-slate-900 border border-blue-800"
-            }`}
-            title={isPractice ? "Practice elapsed time (untimed)" : "Remaining server exam time"}
-          >
-            <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400" />
-            <span data-testid="exam-timer">{formatSeconds(remaining)}</span>
-          </div>
+          <ExamTimer
+            isPractice={isPractice}
+            startedAtMs={startedAtMs}
+            deadlineMsRef={deadlineMsRef}
+            skewMsRef={skewMsRef}
+            onExpire={handleSubmitExam}
+            active={attempt?.status === "IN_PROGRESS"}
+          />
 
           <button
             type="button"
@@ -915,9 +932,13 @@ export default function ExamCbtPage() {
       </div>
 
       {notice && (
-        <div className="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300 flex items-center justify-between">
-          <span className="flex items-center gap-1.5"><AlertCircle className="w-3.5 h-3.5" /> {notice}</span>
-          <button onClick={() => setNotice("")} className="font-bold">Dismiss</button>
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2"
+        >
+          <span className="flex items-center gap-1.5"><AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" /> {notice}</span>
+          <button type="button" onClick={() => setNotice("")} className="font-bold shrink-0">Dismiss</button>
         </div>
       )}
 
@@ -956,6 +977,8 @@ export default function ExamCbtPage() {
               <button
                 type="button"
                 onClick={handleBookmark}
+                aria-label={currentItem.bookmarked ? "Remove bookmark" : "Bookmark question for later review"}
+                aria-pressed={Boolean(currentItem.bookmarked)}
                 className={`p-1.5 rounded border text-xs flex items-center gap-1 transition ${
                   currentItem.bookmarked
                     ? "bg-amber-50 dark:bg-amber-950 border-amber-300 text-amber-700 dark:text-amber-300"
@@ -963,7 +986,7 @@ export default function ExamCbtPage() {
                 }`}
                 title="Bookmark question for later review"
               >
-                <Bookmark className={`w-4 h-4 ${currentItem.bookmarked ? "fill-current" : ""}`} />
+                <Bookmark className={`w-4 h-4 ${currentItem.bookmarked ? "fill-current" : ""}`} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -979,7 +1002,8 @@ export default function ExamCbtPage() {
               <div className="my-3 p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white inline-block max-w-full">
                 <img
                   src={resolveAssetUrl(q.stemImg)}
-                  alt="Question Diagram"
+                  alt={`Diagram for Question ${currentItem.order}`}
+                  decoding="async"
                   className="max-w-full max-h-80 object-contain"
                 />
               </div>
@@ -997,8 +1021,7 @@ export default function ExamCbtPage() {
                     const isWrongPicked = isLockedChecked && active && !isRightOpt;
                     return (
                       <label
-                        key={k}
-                        onClick={() => !isLockedChecked && setSelOpt(k)}
+                        key={`${currentItem.order}_mcq_${k}`}
                         className={`flex items-start gap-3 p-3.5 rounded-xl border transition ${
                           isLockedChecked ? "cursor-default" : "cursor-pointer"
                         } ${
@@ -1050,7 +1073,7 @@ export default function ExamCbtPage() {
                     };
                     return (
                       <label
-                        key={k}
+                        key={`${currentItem.order}_msq_${k}`}
                         className={`flex items-start gap-3 p-3.5 rounded-xl border transition ${
                           isLockedChecked ? "cursor-default" : "cursor-pointer"
                         } ${
@@ -1090,6 +1113,8 @@ export default function ExamCbtPage() {
                   </div>
                   <input
                     type="text"
+                    inputMode="decimal"
+                    aria-label={`Numerical answer for question ${currentItem.order}`}
                     value={natVal}
                     disabled={isLockedChecked}
                     onChange={(e) => {
@@ -1306,6 +1331,8 @@ export default function ExamCbtPage() {
                   key={it.order}
                   type="button"
                   onClick={() => handleJump(i)}
+                  aria-current={i === idx ? "true" : undefined}
+                  aria-label={`Question ${it.order}, ${STATUS_LABEL[it.status] || "Not visited"}`}
                   className={`h-9 text-xs font-bold border transition flex items-center justify-center ${
                     STATUS_BADGE[it.status] || STATUS_BADGE.NOT_VISITED
                   } ${i === idx ? "ring-2 ring-blue-600 ring-offset-1 dark:ring-offset-slate-900 scale-105" : ""}`}
@@ -1330,9 +1357,14 @@ export default function ExamCbtPage() {
 
       {/* Submit Confirmation Modal */}
       {submitModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="submit-modal-title"
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white">Confirm Test Submission</h3>
+            <h3 id="submit-modal-title" className="text-lg font-bold text-slate-900 dark:text-white">Confirm Test Submission</h3>
             <p className="text-xs text-slate-500">
               Once submitted, answers cannot be altered and final GATE scores will be generated immediately.
             </p>
@@ -1369,13 +1401,13 @@ export default function ExamCbtPage() {
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
             <div className="flex items-center gap-2.5 text-blue-900 dark:text-blue-300">
               <ShieldCheck className="w-6 h-6 text-emerald-600 shrink-0" />
-              <h3 className="text-lg font-bold">Proctored Examination Mode</h3>
+              <h3 className="text-lg font-bold">Focus &amp; Activity Monitoring Mode</h3>
             </div>
             <ul className="text-xs text-slate-600 dark:text-slate-300 space-y-2 list-disc pl-5">
-              <li>This exam runs in locked fullscreen with continuous tab &amp; window focus monitoring.</li>
-              <li>Switching tabs, minimizing the browser, opening other apps, or exiting fullscreen records a violation strike.</li>
-              <li><strong>{maxStrikes} strikes</strong> will automatically submit and lock your test immediately.</li>
-              <li>Right-click, copying, and developer tools shortcuts are disabled.</li>
+              <li>This exam uses browser-level fullscreen and focus/activity monitoring to simulate GATE conditions.</li>
+              <li>Switching tabs, minimizing the browser, opening other apps, or exiting fullscreen logs a focus-loss event.</li>
+              <li><strong>{maxStrikes} recorded events</strong> will automatically submit and lock your test.</li>
+              <li>Right-click, copying, and common shortcuts are blocked where supported by your browser. Note: browser monitoring helps keep practice disciplined, and cannot guarantee cheat-proof proctoring.</li>
             </ul>
             <div className="flex flex-col sm:flex-row items-center justify-end gap-2 pt-2">
               <button
@@ -1383,7 +1415,7 @@ export default function ExamCbtPage() {
                 onClick={() => enterFullscreen(true)}
                 className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold transition"
               >
-                Proctored Window Mode
+                Continue in Window Mode
               </button>
               <button
                 type="button"
@@ -1404,9 +1436,9 @@ export default function ExamCbtPage() {
             <div className="flex items-center gap-2.5 text-rose-700 dark:text-rose-400">
               <ShieldAlert className="w-7 h-7 shrink-0" />
               <div>
-                <h3 className="text-base font-bold">Tab Switch / Focus Violation Detected!</h3>
+                <h3 className="text-base font-bold">Focus-Loss Event Detected</h3>
                 <p className="text-xs font-semibold">
-                  Strike {proctorWarning.count} of {proctorWarning.max} recorded on server
+                  Event {proctorWarning.count} of {proctorWarning.max} logged by browser focus monitoring
                 </p>
               </div>
             </div>
@@ -1433,14 +1465,24 @@ export default function ExamCbtPage() {
 
       {/* Question Paper Overview Modal (TCS iON View QP) */}
       {qpModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Complete Question Paper"
+          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-4xl max-h-[85vh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
             <div className="px-5 py-3 bg-blue-950 text-white flex items-center justify-between">
               <span className="font-bold text-sm flex items-center gap-2">
-                <FileText className="w-4 h-4" /> Complete Question Paper ({items.length} Questions)
+                <FileText className="w-4 h-4" aria-hidden="true" /> Complete Question Paper ({items.length} Questions)
               </span>
-              <button type="button" onClick={() => setQpModalOpen(false)} className="hover:text-slate-300">
-                <X className="w-4 h-4" />
+              <button
+                type="button"
+                aria-label="Close question paper modal"
+                onClick={() => setQpModalOpen(false)}
+                className="hover:text-slate-300"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
@@ -1471,14 +1513,24 @@ export default function ExamCbtPage() {
 
       {/* Official GATE Instructions Modal */}
       {instModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="GATE CSE General Instructions"
+          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-2xl max-h-[85vh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
             <div className="px-5 py-3 bg-blue-950 text-white flex items-center justify-between">
               <span className="font-bold text-sm flex items-center gap-2">
-                <Info className="w-4 h-4" /> GATE CSE General Instructions &amp; Marking Rules
+                <Info className="w-4 h-4" aria-hidden="true" /> GATE CSE General Instructions &amp; Marking Rules
               </span>
-              <button type="button" onClick={() => setInstModalOpen(false)} className="hover:text-slate-300">
-                <X className="w-4 h-4" />
+              <button
+                type="button"
+                aria-label="Close instructions modal"
+                onClick={() => setInstModalOpen(false)}
+                className="hover:text-slate-300"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-5 space-y-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">

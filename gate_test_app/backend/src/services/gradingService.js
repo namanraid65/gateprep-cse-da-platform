@@ -34,8 +34,28 @@ export function normalizeMsqSet(val) {
     .filter((x) => /^[A-D]$/.test(x)))].sort();
 }
 
+export const STRICT_NAT_REGEX = /^[-+]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+export function isValidNatInput(val) {
+  const s = String(val ?? "").trim();
+  if (!s || !STRICT_NAT_REGEX.test(s)) return false;
+  return Number.isFinite(Number(s));
+}
+
+export function resolveNatTolerance(question, examNatTolerance) {
+  if (examNatTolerance !== undefined && examNatTolerance !== null) {
+    const t = Number(examNatTolerance);
+    if (Number.isFinite(t) && t >= 0) return t;
+  }
+  if (question?.natTolerance !== undefined && question?.natTolerance !== null) {
+    const qt = Number(question.natTolerance);
+    if (Number.isFinite(qt) && qt >= 0) return qt;
+  }
+  return 0.005;
+}
+
 export function gradeItem(item, question, options = {}) {
-  const { negativeMarkingEnabled = true, natTolerance = 0.005 } = options;
+  const { negativeMarkingEnabled = true, natTolerance } = options;
   const ansKey = String(question.answerKey || "").trim();
   const qtype = item.qtype;
   const maxMarks = item.marks;
@@ -91,10 +111,10 @@ export function gradeItem(item, question, options = {}) {
       expected.every((v, idx) => v === chosen[idx]);
   } else if (qtype === "NAT") {
     const rawUser = String(item.natAnswer ?? "").trim();
-    const parsedUser = Number(rawUser);
-    if (rawUser !== "" && Number.isFinite(parsedUser)) {
+    if (isValidNatInput(rawUser)) {
+      const parsedUser = Number(rawUser);
       const { ranges } = parseNatRanges(ansKey);
-      const tol = Math.max(Number(question.natTolerance ?? natTolerance ?? 0.005), 0);
+      const tol = resolveNatTolerance(question, natTolerance);
       isCorrect = ranges.some(([lo, hi]) => {
         if (hi > lo) {
           return parsedUser >= lo - 1e-9 && parsedUser <= hi + 1e-9;
@@ -131,7 +151,7 @@ export function gradeItem(item, question, options = {}) {
 export function hasUserResponse(item) {
   if (item.qtype === "MCQ") return /^[A-D]$/i.test(String(item.selectedOption || "").trim());
   if (item.qtype === "MSQ") return Array.isArray(item.selectedOptions) && item.selectedOptions.length > 0;
-  if (item.qtype === "NAT") return String(item.natAnswer ?? "").trim() !== "";
+  if (item.qtype === "NAT") return isValidNatInput(item.natAnswer);
   return false;
 }
 

@@ -26,6 +26,16 @@ const aiInteractionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+export const AI_INTERACTION_TTL_DAYS = 180;
 aiInteractionSchema.index({ userId: 1, createdAt: -1 });
+aiInteractionSchema.index({ userId: 1, reportedIncorrect: 1, createdAt: -1 });
+// Expire only unreported, unrated tutor chats after 180 days; preserve flagged/rated feedback permanently
+aiInteractionSchema.index(
+  { createdAt: 1 },
+  {
+    expireAfterSeconds: AI_INTERACTION_TTL_DAYS * 86400,
+    partialFilterExpression: { reportedIncorrect: false, helpfulRating: null },
+  }
+);
 
 export const AiInteraction = mongoose.model("AiInteraction", aiInteractionSchema);

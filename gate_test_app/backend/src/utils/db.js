@@ -16,7 +16,14 @@ export async function connectDB() {
   // Strip accidental surrounding quotes or "MONGODB_URI=" prefix pasted into hosting dashboards
   envUri = envUri.replace(/^MONGODB_URI\s*=\s*/i, "").replace(/^["']|["']$/g, "").trim();
   if (envUri) {
-    await mongoose.connect(envUri, { dbName: "gateprep" });
+    await mongoose.connect(envUri, {
+      dbName: "gateprep",
+      serverSelectionTimeoutMS: 8000,
+      connectTimeoutMS: 10000,
+    });
+    mongoose.connection.on("error", (err) => {
+      console.error(JSON.stringify({ level: "error", event: "mongodb_error", errorName: err?.name || "Error" }));
+    });
     console.log(`[DB] Connected to external MongoDB (db=gateprep): ${envUri.replace(/\/\/.*@/, "//***@")}`);
     return mongoose.connection;
   }

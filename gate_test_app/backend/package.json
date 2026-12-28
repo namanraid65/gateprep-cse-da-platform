@@ -8,6 +8,10 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "seed": "node src/seed/seedDatabase.js",
+    "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js",
+    "verify-recovery": "node scripts/verify-recovery.js",
+    "smoke-check": "node scripts/smoke-check.js",
     "test": "vitest run --no-file-parallelism"
   },
   "dependencies": {

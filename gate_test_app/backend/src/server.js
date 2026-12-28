@@ -3,10 +3,13 @@ import { connectDB, disconnectDB } from "./utils/db.js";
 import { ensureSeeded } from "./seed/seedDatabase.js";
 import { createApp } from "./app.js";
 import { assertJwtSecretForProduction } from "./middleware/auth.js";
+import { validateEnv } from "./config/validateEnv.js";
 import { startExpirySweeper, stopExpirySweeper } from "./services/timerService.js";
 
 dotenv.config();
 assertJwtSecretForProduction();
+const envReport = validateEnv();
+console.log(JSON.stringify({ level: "info", event: "env_validated", ...envReport }));
 
 const PORT = Number(process.env.PORT) || 5000;
 

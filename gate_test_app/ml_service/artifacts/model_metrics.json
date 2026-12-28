@@ -1,12 +1,35 @@
 {
-  "trained_at": "2026-12-28T15:34:22.245120+00:00",
+  "trained_at": "2026-12-28T20:54:16.393084+00:00",
+  "artifact_version": "2.0.0",
+  "sklearn_version": "1.7.2",
+  "experimental": true,
+  "synthetic_only": true,
+  "prediction_label": "experimental_estimate",
+  "disclaimer": "EXPERIMENTAL ESTIMATE: Trained exclusively on synthetic data (0 real consented student attempts). Do NOT interpret metrics as real-world predictive accuracy or GATE rank prediction.",
+  "synthetic_generation_notes": "Synthetic labels are sampled from Bernoulli(sigmoid(logit)) over 5,000 simulated GATE CSE interactions (no real student attempts). Inputs: prev_accuracy ~ Beta(4,3); topic_accuracy = clip(prev_accuracy + N(0,0.14)); difficulty_code ~ Categorical([0.28,0.44,0.28]); qtype_code ~ Categorical([0.52,0.28,0.20]); num_attempts ~ UniformInt(0,44); recent_accuracy_trend ~ clip(N(0.02,0.16)); avg_response_time depends on difficulty, qtype, and mastery. Logit = -1.35 + 1.65*prev_accuracy + 2.45*topic_accuracy - 0.72*difficulty_code - 0.28*qtype_code - 0.15*(marks-1) + 1.10*recent_accuracy_trend + 0.35*log1p(num_attempts)/log1p(45) + time_penalty + 0.9*(topic_accuracy*(1 - difficulty_code/3)). IMPORTANT: Synthetic metrics reflect recoverability of that formula, NOT real-world student accuracy or GATE rank prediction.",
+  "anonymization_policy": {
+    "requires_user_opt_in_field": "users.mlTrainingOptIn === true",
+    "pii_excluded": [
+      "name",
+      "email",
+      "ip",
+      "raw_user_id",
+      "passwordHash"
+    ],
+    "grouping_key": "salted_sha256_prefix_16"
+  },
   "dataset": {
     "total_samples": 5000,
     "synthetic_samples": 5000,
     "real_attempt_samples": 0,
-    "train_samples": 4000,
+    "synthetic_only": true,
+    "train_samples": 3000,
+    "validation_samples": 1000,
     "test_samples": 1000,
-    "positive_rate": 0.6586
+    "split_strategy": "group_by_student_split",
+    "unique_groups": 250,
+    "positive_rate": 0.6586,
+    "insufficient_real_data": true
   },
   "features": [
     "prev_accuracy",
@@ -18,64 +41,227 @@
     "qtype_code",
     "marks"
   ],
+  "feature_spec": {
+    "prev_accuracy": {
+      "type": "float",
+      "range": [
+        0.0,
+        1.0
+      ],
+      "default": 0.55,
+      "definition": "Overall historical accuracy on attempted questions prior to the target question (excludes unanswered)."
+    },
+    "topic_accuracy": {
+      "type": "float",
+      "range": [
+        0.0,
+        1.0
+      ],
+      "default": 0.55,
+      "definition": "Historical accuracy on the target subtopic/topic (falls back to prev_accuracy when zero attempts exist)."
+    },
+    "avg_response_time": {
+      "type": "float",
+      "range": [
+        5.0,
+        300.0
+      ],
+      "default": 60.0,
+      "definition": "Mean seconds spent per attempted question (excludes unanswered items; clipped to [5, 300])."
+    },
+    "difficulty_code": {
+      "type": "int",
+      "range": [
+        0,
+        2
+      ],
+      "mapping": {
+        "Easy": 0,
+        "Medium": 1,
+        "Hard": 2
+      },
+      "default": 1,
+      "definition": "Ordinal difficulty encoding aligned with question bank metadata."
+    },
+    "num_attempts": {
+      "type": "int",
+      "range": [
+        0,
+        100000
+      ],
+      "default": 0,
+      "definition": "Prior count of attempted questions in the target topic/subtopic (never counts unanswered)."
+    },
+    "recent_accuracy_trend": {
+      "type": "float",
+      "range": [
+        -0.5,
+        0.5
+      ],
+      "default": 0.0,
+      "definition": "Latest attempt accuracy minus mean of prior recent attempts (expressed on [-0.5, 0.5])."
+    },
+    "qtype_code": {
+      "type": "int",
+      "range": [
+        0,
+        2
+      ],
+      "mapping": {
+        "MCQ": 0,
+        "NAT": 1,
+        "MSQ": 2
+      },
+      "default": 0,
+      "definition": "GATE question type encoding."
+    },
+    "marks": {
+      "type": "int",
+      "range": [
+        1,
+        2
+      ],
+      "default": 1,
+      "definition": "Official GATE question weight in marks (1 or 2)."
+    }
+  },
+  "baselines": {
+    "majority_class": {
+      "model": "Baseline: Majority Class",
+      "accuracy": 0.645,
+      "precision": 0.645,
+      "recall": 1.0,
+      "f1_score": 0.7842,
+      "roc_auc": 0.5,
+      "brier_score": 0.355,
+      "confusion_matrix": [
+        [
+          0,
+          355
+        ],
+        [
+          0,
+          645
+        ]
+      ]
+    },
+    "prior_accuracy_average": {
+      "model": "Baseline: Prior + Topic Accuracy Average",
+      "accuracy": 0.706,
+      "precision": 0.7671,
+      "recall": 0.7814,
+      "f1_score": 0.7742,
+      "roc_auc": 0.7251,
+      "brier_score": 0.2016,
+      "confusion_matrix": [
+        [
+          202,
+          153
+        ],
+        [
+          141,
+          504
+        ]
+      ]
+    }
+  },
+  "beats_baselines_on_test": true,
   "recommended_model": "logistic_regression",
   "models": {
     "logistic_regression": {
-      "model": "Logistic Regression (Baseline)",
-      "accuracy": 0.732,
-      "precision": 0.7562,
-      "recall": 0.8756,
-      "f1_score": 0.8115,
-      "roc_auc": 0.7607,
-      "brier_score": 0.1828,
+      "model": "Logistic Regression",
+      "accuracy": 0.731,
+      "precision": 0.7513,
+      "recall": 0.8713,
+      "f1_score": 0.8069,
+      "roc_auc": 0.7683,
+      "brier_score": 0.1815,
       "confusion_matrix": [
         [
-          155,
+          169,
           186
         ],
         [
-          82,
-          577
+          83,
+          562
         ]
       ],
+      "validation_metrics": {
+        "model": "Logistic Regression",
+        "accuracy": 0.729,
+        "precision": 0.7602,
+        "recall": 0.8683,
+        "f1_score": 0.8106,
+        "roc_auc": 0.7633,
+        "brier_score": 0.1798,
+        "confusion_matrix": [
+          [
+            149,
+            183
+          ],
+          [
+            88,
+            580
+          ]
+        ]
+      },
       "coefficients": {
-        "prev_accuracy": 0.4146,
-        "topic_accuracy": 0.5531,
-        "avg_response_time": -0.0808,
-        "difficulty_code": -0.5972,
-        "num_attempts": 0.1051,
-        "recent_accuracy_trend": 0.145,
-        "qtype_code": -0.1336,
-        "marks": -0.0349
+        "prev_accuracy": 0.4181,
+        "topic_accuracy": 0.5228,
+        "avg_response_time": -0.0831,
+        "difficulty_code": -0.5866,
+        "num_attempts": 0.1017,
+        "recent_accuracy_trend": 0.1171,
+        "qtype_code": -0.1946,
+        "marks": 0.0101
       }
     },
     "random_forest": {
       "model": "Random Forest Classifier",
-      "accuracy": 0.716,
-      "precision": 0.7438,
-      "recall": 0.868,
-      "f1_score": 0.8011,
-      "roc_auc": 0.7496,
-      "brier_score": 0.1867,
+      "accuracy": 0.723,
+      "precision": 0.7434,
+      "recall": 0.8713,
+      "f1_score": 0.8023,
+      "roc_auc": 0.7537,
+      "brier_score": 0.1862,
       "confusion_matrix": [
         [
-          144,
-          197
+          161,
+          194
         ],
         [
-          87,
-          572
+          83,
+          562
         ]
       ],
+      "validation_metrics": {
+        "model": "Random Forest Classifier",
+        "accuracy": 0.722,
+        "precision": 0.7532,
+        "recall": 0.8683,
+        "f1_score": 0.8067,
+        "roc_auc": 0.7407,
+        "brier_score": 0.1868,
+        "confusion_matrix": [
+          [
+            142,
+            190
+          ],
+          [
+            88,
+            580
+          ]
+        ]
+      },
       "feature_importances": {
-        "prev_accuracy": 0.2278,
-        "topic_accuracy": 0.2628,
-        "avg_response_time": 0.1802,
-        "difficulty_code": 0.0911,
-        "num_attempts": 0.0878,
-        "recent_accuracy_trend": 0.1101,
-        "qtype_code": 0.024,
-        "marks": 0.0161
+        "prev_accuracy": 0.2246,
+        "topic_accuracy": 0.2597,
+        "avg_response_time": 0.1841,
+        "difficulty_code": 0.0742,
+        "num_attempts": 0.0984,
+        "recent_accuracy_trend": 0.1131,
+        "qtype_code": 0.0309,
+        "marks": 0.0149
       }
     }
   }

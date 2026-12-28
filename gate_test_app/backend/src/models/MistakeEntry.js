@@ -100,5 +100,8 @@ const mistakeEntrySchema = new mongoose.Schema(
 
 // Prevent duplicate mistake records for repeated attempts on the same question per stream
 mistakeEntrySchema.index({ userId: 1, questionId: 1, stream: 1 }, { unique: true });
+mistakeEntrySchema.index({ userId: 1, stream: 1, resolved: 1, nextRevisionAt: 1 });
+mistakeEntrySchema.index({ userId: 1, stream: 1, subject: 1, errorCategory: 1 });
+mistakeEntrySchema.index({ userId: 1, stream: 1, wrongCount: -1, attemptDate: -1 });
 
 export const MistakeEntry = mongoose.model("MistakeEntry", mistakeEntrySchema);

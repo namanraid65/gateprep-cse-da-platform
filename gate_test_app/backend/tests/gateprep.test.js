@@ -30,12 +30,13 @@ beforeAll(async () => {
     {
       uid: "TEST|MCQ1",
       streams: ["CS"],
+      csSyllabusEligible: true,
       sourceType: "PYQ",
       isValidated: true,
       year: 2024,
       subject: "Algorithms",
-      topic: "Sorting",
-      subtopic: "QuickSort",
+      topic: "Algorithms",
+      subtopic: "Searching, sorting, hashing",
       difficulty: "Easy",
       qtype: "MCQ",
       marks: 1,
@@ -48,12 +49,13 @@ beforeAll(async () => {
     {
       uid: "TEST|MCQ2",
       streams: ["CS"],
+      csSyllabusEligible: true,
       sourceType: "PYQ",
       isValidated: true,
       year: 2024,
       subject: "Databases",
-      topic: "Normalization",
-      subtopic: "BCNF",
+      topic: "Databases",
+      subtopic: "Integrity constraints, normal forms",
       difficulty: "Medium",
       qtype: "MCQ",
       marks: 2,
@@ -66,11 +68,12 @@ beforeAll(async () => {
     {
       uid: "TEST|MSQ2",
       streams: ["CS"],
+      csSyllabusEligible: true,
       sourceType: "MANUAL_VERIFIED",
       isValidated: true,
       subject: "Engineering Mathematics",
       topic: "Linear Algebra",
-      subtopic: "Subspaces",
+      subtopic: "Eigenvalues and eigenvectors",
       difficulty: "Medium",
       qtype: "MSQ",
       marks: 2,
@@ -83,12 +86,13 @@ beforeAll(async () => {
     {
       uid: "TEST|NAT2",
       streams: ["CS"],
+      csSyllabusEligible: true,
       sourceType: "PYQ",
       isValidated: true,
       year: 2023,
       subject: "General Aptitude",
-      topic: "Quantitative Aptitude",
-      subtopic: "Probability",
+      topic: "General Aptitude",
+      subtopic: "Quantitative Aptitude",
       difficulty: "Hard",
       qtype: "NAT",
       marks: 2,
@@ -187,17 +191,21 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
       .send({ order: 1, selectedOption: "A", selectedOptions: ["A"], natAnswer: "1" });
     expect(blockedCheck.status).toBe(403);
 
-    // 2. Autosave response for Q1
+    // 2. Autosave response for Q1 (matching its exact question type)
     const firstItem = getRes.body.items[0];
+    const firstAnsPayload =
+      firstItem.question?.qtype === "MSQ"
+        ? { selectedOptions: ["A", "C"] }
+        : firstItem.question?.qtype === "NAT"
+        ? { natAnswer: "0.43" }
+        : { selectedOption: "C" };
     const saveRes = await request(app)
       .put(`/api/tests/${attemptId}/response`)
       .set("Authorization", `Bearer ${token}`)
       .send({
         order: firstItem.order,
         status: "ANSWERED",
-        selectedOption: "C",
-        selectedOptions: ["A", "C"],
-        natAnswer: "0.43",
+        ...firstAnsPayload,
         timeSpentDelta: 12,
       });
     expect(saveRes.status).toBe(200);
@@ -274,14 +282,14 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
     expect(bmItem.explanationHtml).toBeUndefined();
 
     expect(tutorPinRes.status).toBe(403);
+    // Semantic search is blocked (403) during an active strict exam
+    expect(searchRes.status).toBe(403);
 
-    expect(searchRes.status).toBe(200);
-    for (const r of searchRes.body.results) {
-      if (activeGet.body.items.some((it) => it.question.uid === r.uid)) {
-        expect(r.answerHidden).toBe(true);
-        expect(r.answer_key).toBe("[Hidden during active test]");
-      }
-    }
+    // Also verify natMin, natMax, natTolerance, distractorNotes are stripped
+    expect(qbItem.natMin).toBeUndefined();
+    expect(qbItem.natMax).toBeUndefined();
+    expect(qbItem.natTolerance).toBeUndefined();
+    expect(qbItem.distractorNotes).toBeUndefined();
 
     // Submit test -> answers MUST be visible again in Question Bank, Bookmarks, and Result Review
     await request(app).post(`/api/tests/${attemptId}/submit`).set("Authorization", `Bearer ${token}`);
@@ -333,10 +341,39 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
     expect(createAi.body.question.isValidated).toBe(false);
     expect(createAi.body.question.sourceType).toBe("AI_GENERATED");
 
-    const valRes = await request(app)
+    // Ordinary students must NOT see unvalidated questions or request ?validated=false
+    const studentListDefault = await request(app)
+      .get("/api/questions")
+      .set("Authorization", `Bearer ${token}`);
+    expect(studentListDefault.status).toBe(200);
+    expect(studentListDefault.body.items.some((q) => q._id === createAi.body.question._id)).toBe(false);
+
+    const studentListPending = await request(app)
+      .get("/api/questions?validated=false")
+      .set("Authorization", `Bearer ${token}`);
+    expect(studentListPending.status).toBe(403);
+
+    // Admin CANNOT self-validate their own created question
+    const selfValBlocked = await request(app)
       .post(`/api/questions/${createAi.body.question._id}/validate`)
       .set("Authorization", `Bearer ${adminToken}`)
-      .send({ notes: "Verified formula and distractors" });
+      .send({ notes: "Trying to self-approve" });
+    expect(selfValBlocked.status).toBe(403);
+
+    // A second independent admin CAN validate it
+    await request(app)
+      .post("/api/auth/register")
+      .send({ name: "Reviewer Admin", email: "reviewer.admin@gateprep.in", password: "Password@123" });
+    await User.findOneAndUpdate({ email: "reviewer.admin@gateprep.in" }, { role: "admin" });
+    const reviewerLogin = await request(app)
+      .post("/api/auth/login")
+      .send({ email: "reviewer.admin@gateprep.in", password: "Password@123" });
+    const reviewerToken = reviewerLogin.body.token;
+
+    const valRes = await request(app)
+      .post(`/api/questions/${createAi.body.question._id}/validate`)
+      .set("Authorization", `Bearer ${reviewerToken}`)
+      .send({ notes: "Verified formula and distractors independently" });
     expect(valRes.status).toBe(200);
     expect(valRes.body.question.isValidated).toBe(true);
   });
@@ -358,6 +395,11 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
     expect(v1.body.remainingWarnings).toBe(2);
     expect(v1.body.autoSubmitted).toBe(false);
 
+    // Age prior event past 2s deduplication window to simulate distinct focus-loss strikes
+    await TestAttempt.findByIdAndUpdate(attemptId, {
+      $set: { "proctoring.events.0.timestamp": new Date(Date.now() - 5000) },
+    });
+
     const v2 = await request(app)
       .post(`/api/tests/${attemptId}/violation`)
       .set("Authorization", `Bearer ${token}`)
@@ -366,6 +408,10 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
     expect(v2.body.tabSwitchCount).toBe(2);
     expect(v2.body.remainingWarnings).toBe(1);
     expect(v2.body.autoSubmitted).toBe(false);
+
+    await TestAttempt.findByIdAndUpdate(attemptId, {
+      $set: { "proctoring.events.1.timestamp": new Date(Date.now() - 5000) },
+    });
 
     const v3 = await request(app)
       .post(`/api/tests/${attemptId}/violation`)
@@ -715,10 +761,46 @@ describe("Dynamic Yearly Syllabus & Out-of-Syllabus Exclusion", () => {
 
       process.env.JWT_SECRET = "a-real-production-secret-at-least-32-chars-long";
       expect(() => assertJwtSecretForProduction()).not.toThrow();
+
+      process.env.JWT_SECRET = "too-short-secret";
+      expect(() => assertJwtSecretForProduction()).toThrow(/JWT_SECRET/i);
     } finally {
       process.env.NODE_ENV = prevEnv;
       if (prevSecret === undefined) delete process.env.JWT_SECRET;
       else process.env.JWT_SECRET = prevSecret;
+    }
+  });
+
+  it("enforces HTTP 429 rate limiting, strict production CORS, CSP headers, and hides stack traces in production errors", async () => {
+    const limitedApp = createApp({ enableRateLimitsInTest: true, authMax: 2, aiMax: 2 });
+    const r1 = await request(limitedApp).post("/api/auth/login").send({ email: "a@b.com", password: "wrong" });
+    const r2 = await request(limitedApp).post("/api/auth/login").send({ email: "a@b.com", password: "wrong" });
+    const r3 = await request(limitedApp).post("/api/auth/login").send({ email: "a@b.com", password: "wrong" });
+    expect(r1.status).not.toBe(429);
+    expect(r2.status).not.toBe(429);
+    expect(r3.status).toBe(429);
+
+    // Verify CSP header is set and forbids object/script injection
+    const healthRes = await request(limitedApp).get("/api/health");
+    expect(healthRes.headers["content-security-policy"]).toContain("object-src 'none'");
+    expect(healthRes.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+
+    // Verify production CORS rejects arbitrary origin when CLIENT_ORIGIN is unset
+    const prevEnv = process.env.NODE_ENV;
+    const prevOrigin = process.env.CLIENT_ORIGIN;
+    try {
+      process.env.NODE_ENV = "production";
+      delete process.env.CLIENT_ORIGIN;
+      const prodApp = createApp();
+      const badOriginRes = await request(prodApp)
+        .get("/api/health")
+        .set("Origin", "https://evil.example.com");
+      expect(badOriginRes.status).toBe(403);
+      expect(badOriginRes.headers["access-control-allow-origin"]).toBeUndefined();
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+      if (prevOrigin === undefined) delete process.env.CLIENT_ORIGIN;
+      else process.env.CLIENT_ORIGIN = prevOrigin;
     }
   });
 });

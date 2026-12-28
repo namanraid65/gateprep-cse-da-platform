@@ -11,6 +11,16 @@ import { User } from "../src/models/User.js";
 import { ensureSeeded } from "../src/seed/seedDatabase.js";
 import { parseNatRanges } from "../src/services/gradingService.js";
 import { CURATED_QUESTIONS } from "../src/seed/curatedCsLinearAlgebra.js";
+import {
+  isOfficialCs2027Entry,
+  OUT_OF_SYLLABUS_LA_PYQ_UIDS,
+} from "../src/services/cs2027SyllabusAllowlist.js";
+import {
+  generateFullMockQuestions,
+  getMockBlueprint,
+  selectQuestionsForTest,
+} from "../src/services/testGeneratorService.js";
+import { selectAdaptiveQuestions } from "../src/services/mlClientService.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "../..");
@@ -133,15 +143,17 @@ describe("Question Bank Data-Quality & Syllabus Integrity", () => {
     expect(qbAllRes.status).toBe(200);
 
     const syllabusSum = syllabusRes.body.syllabus.reduce((acc, s) => acc + s.count, 0);
-    const csCuratedCount = CURATED_QUESTIONS.length; // 7 CS Linear Algebra
-    const expectedActive = 1925 + csCuratedCount; // 1932
+    const eligibleCuratedCount = CURATED_QUESTIONS.filter((q) => q.csSyllabusEligible !== false).length; // 1 (LU Decomposition)
+    const ineligibleCuratedCount = CURATED_QUESTIONS.length - eligibleCuratedCount; // 6 (Subspaces/Span/Basis)
+    const expectedActive = 1925 - OUT_OF_SYLLABUS_LA_PYQ_UIDS.size + eligibleCuratedCount; // 1924
+    const expectedIneligible = 60 + OUT_OF_SYLLABUS_LA_PYQ_UIDS.size + ineligibleCuratedCount; // 68
 
     expect(overviewRes.body.kpis.totalBankQuestions).toBe(expectedActive);
-    expect(overviewRes.body.kpis.legacyCount).toBe(60);
-    expect(overviewRes.body.kpis.totalAllValidated).toBe(expectedActive + 60);
+    expect(overviewRes.body.kpis.legacyCount).toBe(expectedIneligible);
+    expect(overviewRes.body.kpis.totalAllValidated).toBe(expectedActive + expectedIneligible);
     expect(syllabusSum).toBe(expectedActive);
     expect(qbActiveRes.body.total).toBe(expectedActive);
-    expect(qbAllRes.body.total).toBe(expectedActive + 60);
+    expect(qbAllRes.body.total).toBe(expectedActive + expectedIneligible);
   });
 
   it("enforces pure CS-only stream lock, excludes DA-only subjects from CS syllabus, and rejects non-CS streams/invalid keys", async () => {
@@ -225,5 +237,183 @@ describe("Question Bank Data-Quality & Syllabus Integrity", () => {
         explanationHtml: "<p>Explanation here.</p>",
       });
     expect(badMsq.status).toBe(400);
+  });
+
+  it("enforces official GATE 2027 CS allowlist, Linear Algebra reclassification, 15/13/72 mock blueprint, all test pathways, and idempotent seeding", async () => {
+    // 1. Official allowlist checks
+    expect(isOfficialCs2027Entry("Engineering Mathematics", "Linear Algebra", "LU Decomposition")).toBe(true);
+    expect(isOfficialCs2027Entry("Engineering Mathematics", "Linear Algebra", "Subspaces")).toBe(false);
+    expect(isOfficialCs2027Entry("Engineering Mathematics", "Linear Algebra", "Span")).toBe(false);
+    expect(isOfficialCs2027Entry("Engineering Mathematics", "Linear Algebra", "Basis and Dimension")).toBe(false);
+    expect(isOfficialCs2027Entry("Algorithms", "Algorithms", "Unknown Future Topic")).toBe(false);
+
+    // 2. Preserved out-of-syllabus Linear Algebra questions (zero deletions)
+    const oosCuratedUids = [
+      "CURATED|LA|SUB|01",
+      "CURATED|LA|SUB|02",
+      "CURATED|LA|SPAN|01",
+      "CURATED|LA|SPAN|02",
+      "CURATED|LA|BASIS|01",
+      "CURATED|LA|BASIS|02",
+    ];
+    const oosDocs = await Question.find({
+      uid: { $in: [...oosCuratedUids, ...OUT_OF_SYLLABUS_LA_PYQ_UIDS] },
+    }).lean();
+    expect(oosDocs.length).toBe(8);
+    for (const d of oosDocs) {
+      expect(d.csSyllabusEligible).toBe(false);
+      expect(d.streams).toEqual([]);
+    }
+    const luDoc = await Question.findOne({ uid: "CURATED|LA|LU|01" }).lean();
+    expect(luDoc.csSyllabusEligible).toBe(true);
+    expect(luDoc.streams).toEqual(["CS"]);
+
+    // 3. Official GATE 2027 CS blueprint marks: GA 15M, EM 13M, Remaining 9 CS 72M = 100M / 65 Qs
+    const bp = getMockBlueprint();
+    expect(bp.totalQuestions).toBe(65);
+    expect(bp.totalMarks).toBe(100);
+    const gaSec = bp.sections.find((s) => s.subject === "General Aptitude");
+    const emSec = bp.sections.find((s) => s.subject === "Engineering Mathematics");
+    const coreSecs = bp.sections.filter((s) => s.subject !== "General Aptitude" && s.subject !== "Engineering Mathematics");
+    expect(gaSec.marks).toBe(15);
+    expect(gaSec.totalQs).toBe(10);
+    expect(emSec.marks).toBe(13);
+    expect(emSec.totalQs).toBe(9);
+    expect(coreSecs.reduce((a, s) => a + s.marks, 0)).toBe(72);
+    expect(coreSecs.reduce((a, s) => a + s.totalQs, 0)).toBe(46);
+    expect(bp.gaBreakdown.every((g) => g.isEstimated === true)).toBe(true);
+    expect(bp.emTopicWeights.every((t) => t.isEstimated === true)).toBe(true);
+
+    // 4. Generated full mock: exact 65 Qs, 100 Marks, GA=15, EM=13, Core CS=72, ZERO ineligible questions
+    const mockQs = await generateFullMockQuestions({ stream: "CS" });
+    expect(mockQs.length).toBe(65);
+    expect(mockQs.reduce((a, q) => a + q.marks, 0)).toBe(100);
+    expect(mockQs.filter((q) => q.subject === "General Aptitude").reduce((a, q) => a + q.marks, 0)).toBe(15);
+    expect(mockQs.filter((q) => q.subject === "Engineering Mathematics").reduce((a, q) => a + q.marks, 0)).toBe(13);
+    expect(
+      mockQs
+        .filter((q) => q.subject !== "General Aptitude" && q.subject !== "Engineering Mathematics")
+        .reduce((a, q) => a + q.marks, 0)
+    ).toBe(72);
+    expect(mockQs.every((q) => q.csSyllabusEligible !== false && isOfficialCs2027Entry(q.subject, q.topic, q.subtopic))).toBe(true);
+    expect(mockQs.some((q) => OUT_OF_SYLLABUS_LA_PYQ_UIDS.has(q.uid) || oosCuratedUids.includes(q.uid))).toBe(false);
+
+    // 5. All other test selection pathways block out-of-syllabus & unknown topics
+    const demoUser = await User.findOne({ email: "demo@gateprep.in" }).lean();
+    const oosTopicPick = await selectQuestionsForTest({
+      mode: "TOPIC",
+      stream: "CS",
+      subjects: ["Engineering Mathematics"],
+      subtopics: ["Subspaces", "Span", "Basis and Dimension"],
+      questionCount: 10,
+    });
+    expect(oosTopicPick.length).toBe(0);
+
+    const unknownCustomPick = await selectQuestionsForTest({
+      mode: "CUSTOM",
+      stream: "CS",
+      subjects: ["Algorithms"],
+      subtopics: ["Unknown Future Topic"],
+      questionCount: 10,
+    });
+    expect(unknownCustomPick.length).toBe(0);
+
+    const subjectLaPick = await selectQuestionsForTest({
+      mode: "SUBJECT",
+      stream: "CS",
+      subjects: ["Engineering Mathematics"],
+      questionCount: 60,
+    });
+    expect(subjectLaPick.length).toBeGreaterThan(0);
+    expect(subjectLaPick.every((q) => q.csSyllabusEligible !== false && !OUT_OF_SYLLABUS_LA_PYQ_UIDS.has(q.uid))).toBe(true);
+
+    const adaptivePick = await selectAdaptiveQuestions({
+      userId: demoUser._id,
+      subjects: ["Engineering Mathematics"],
+      subtopics: ["Subspaces", "Basis and Dimension"],
+      count: 10,
+    });
+    expect(adaptivePick.items.length).toBe(0);
+
+    // 6. Idempotent seeding: calling ensureSeeded() again preserves exact count and eligibility
+    const reseedRes = await ensureSeeded();
+    expect(reseedRes.count).toBe(1992);
+    expect(await Question.countDocuments({ csSyllabusEligible: true, streams: "CS" })).toBe(1924);
+    expect(await Question.countDocuments({ csSyllabusEligible: false })).toBe(68);
+  });
+
+  it("enforces academic review workflow, traceable version trail, creator self-review block, and excludes non-Verified questions from mocks", async () => {
+    const adminUser = await User.findOne({ email: "demo@gateprep.in" }).lean();
+
+    // 1. Admin audit summary endpoint returns counts cleanly
+    const sumRes = await request(app)
+      .get("/api/questions/meta/audit-summary")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(sumRes.status).toBe(200);
+    expect(sumRes.body.eligibleActiveCount).toBe(1924);
+    expect(sumRes.body.ineligiblePreservedCount).toBe(68);
+    expect(sumRes.body.byDifficultySource.Estimated).toBe(1992);
+
+    // 2. Creator cannot independently review/approve their own question
+    const ownQ = await Question.create({
+      uid: "AUDIT_SELF_REVIEW_TEST",
+      streams: ["CS"],
+      sourceType: "AI_GENERATED",
+      isValidated: false,
+      reviewStatus: "Pending Verification",
+      subject: "Algorithms",
+      topic: "Algorithms",
+      subtopic: "Searching, sorting, hashing",
+      qtype: "MCQ",
+      marks: 1,
+      stemHtml: "<p>Sample academic audit stem for self-review block.</p>",
+      options: { A: { html: "1" }, B: { html: "2" }, C: { html: "3" }, D: { html: "4" } },
+      answerKey: "A",
+      explanationHtml: "<p>Sample explanation for testing self-review block.</p>",
+      createdBy: adminUser._id,
+    });
+    const selfReview = await request(app)
+      .patch(`/api/questions/${ownQ._id}/review`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ reviewStatus: "Verified", reason: "Attempting self approval" });
+    expect(selfReview.status).toBe(403);
+
+    // 3. Independent reviewer flags a question as Needs Correction -> bumps version, logs history, removes from mock pool
+    const targetQ = await Question.findOne({
+      sourceType: "PYQ",
+      csSyllabusEligible: true,
+      subject: "Algorithms",
+    });
+    const origKey = targetQ.answerKey;
+    const revRes = await request(app)
+      .patch(`/api/questions/${targetQ._id}/review`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        reviewStatus: "Needs Correction",
+        reason: "Flagged during academic spot-check for manual key verification",
+      });
+    expect(revRes.status).toBe(200);
+    expect(revRes.body.question.version).toBe(2);
+    expect(revRes.body.question.isValidated).toBe(false);
+    expect(revRes.body.question.correctionHistory.length).toBe(1);
+    expect(revRes.body.question.correctionHistory[0].previousAnswerKey).toBe(origKey);
+
+    const mockQs = await generateFullMockQuestions({ stream: "CS" });
+    expect(mockQs.some((q) => q.uid === targetQ.uid)).toBe(false);
+    const topicPick = await selectQuestionsForTest({
+      mode: "TOPIC",
+      stream: "CS",
+      subjects: ["Algorithms"],
+      subtopics: [targetQ.subtopic],
+      questionCount: 100,
+    });
+    expect(topicPick.some((q) => q.uid === targetQ.uid)).toBe(false);
+
+    // Restore original clean fixture state
+    await Question.deleteOne({ _id: ownQ._id });
+    await Question.updateOne(
+      { _id: targetQ._id },
+      { $set: { reviewStatus: "Verified", isValidated: true, version: 1, reviewReason: "", adminEdited: false, correctionHistory: [] } }
+    );
   });
 });

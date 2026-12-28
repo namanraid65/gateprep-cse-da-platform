@@ -124,10 +124,14 @@ export default function ScientificCalculatorModal({ open, onClose }) {
   };
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 w-[340px] bg-slate-900 text-white rounded-xl shadow-2xl border border-slate-700 overflow-hidden select-none">
+    <div
+      role="dialog"
+      aria-label="Scientific Calculator"
+      className="fixed bottom-4 right-2 sm:right-4 z-50 w-[340px] max-w-[calc(100vw-1rem)] bg-slate-900 text-white rounded-xl shadow-2xl border border-slate-700 overflow-hidden select-none"
+    >
       <div className="px-3 py-2 bg-blue-900 flex items-center justify-between text-xs font-bold">
         <span className="flex items-center gap-1.5">
-          <Calculator className="w-3.5 h-3.5" /> Scientific Calculator (GATE)
+          <Calculator className="w-3.5 h-3.5" aria-hidden="true" /> Scientific Calculator (GATE)
         </span>
         <div className="flex items-center gap-2">
           <button
@@ -135,11 +139,17 @@ export default function ScientificCalculatorModal({ open, onClose }) {
             onClick={() => setDegMode((d) => !d)}
             className="px-2 py-0.5 rounded bg-blue-950 border border-blue-600 text-[10px] font-bold text-amber-300"
             title="Switch Degree / Radian mode"
+            aria-label={`Switch angle mode, currently ${degMode ? "Degrees" : "Radians"}`}
           >
             {degMode ? "DEG" : "RAD"}
           </button>
-          <button onClick={onClose} className="hover:text-slate-200">
-            <X className="w-4 h-4" />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close scientific calculator"
+            className="hover:text-slate-200 p-0.5"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </div>
