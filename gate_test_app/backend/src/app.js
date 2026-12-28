@@ -59,6 +59,11 @@ export function createApp(options = {}) {
     max: options.examActionMax ?? 20,
     message: "Too many test start or submission requests. Please slow down and try again.",
   });
+  const practiceCheckLimiter = makeLimiter({
+    windowMs: 60 * 1000,
+    max: options.practiceCheckMax ?? 60,
+    message: "Too many answer checks in a minute. Please pause briefly and try again.",
+  });
   const violationLimiter = makeLimiter({
     windowMs: 60 * 1000,
     max: options.violationMax ?? 30,
@@ -165,7 +170,7 @@ export function createApp(options = {}) {
 
   app.use("/api/tests/start", examActionLimiter);
   app.use("/api/tests/:id/submit", examActionLimiter);
-  app.use("/api/tests/:id/check", examActionLimiter);
+  app.use("/api/tests/:id/check", practiceCheckLimiter);
   app.use("/api/tests/:id/violation", violationLimiter);
   app.use("/api/tests", testRoutes);
 

@@ -62,7 +62,7 @@ export default function AnalyticsPage() {
                   <LineChart data={data.progression}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                     <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                    <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
+                    <YAxis domain={[(dataMin) => Math.min(0, Math.floor(dataMin / 25) * 25), 100]} tick={{ fontSize: 11 }} tickFormatter={(v) => `${Math.round(v)}%`} />
                     <Tooltip />
                     <Legend />
                     <Line type="monotone" dataKey="scorePct" name="Score %" stroke="#1e3a8a" strokeWidth={2.5} isAnimationActive={false} />

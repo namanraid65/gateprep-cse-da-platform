@@ -355,7 +355,7 @@ export default function DashboardPage() {
               </div>
               <div className="text-2xl font-bold text-slate-900 dark:text-white">{kpis.overallAccuracy || 0}%</div>
               <div className="text-xs text-slate-500">
-                Best Score: <strong>{kpis.bestScorePct || 0}%</strong> across completed exams
+                Avg: <strong>{kpis.averageScorePct ?? 0}%</strong> · Best: <strong>{kpis.bestScorePct ?? 0}%</strong>
               </div>
             </div>
           </div>
@@ -853,11 +853,30 @@ export default function DashboardPage() {
               {data?.subjectPerformance?.length ? (
                 <div className="h-60 min-w-0">
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={data.subjectPerformance} margin={{ top: 5, right: 16, left: 16, bottom: 28 }}>
+                    <BarChart data={data.subjectPerformance} margin={{ top: 5, right: 16, left: 0, bottom: 16 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="subject" tick={{ fontSize: 10 }} angle={-16} textAnchor="end" interval={0} height={54} />
-                      <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
-                      <Tooltip />
+                      <XAxis
+                        dataKey="subject"
+                        tick={{ fontSize: 11 }}
+                        interval={0}
+                        tickFormatter={(s) =>
+                          ({
+                            "General Aptitude": "GA",
+                            "Engineering Mathematics": "EM",
+                            "Digital Logic": "DL",
+                            "Computer Organization and Architecture": "COA",
+                            "Programming and Data Structures": "PDS",
+                            Algorithms: "Algo",
+                            "Theory of Computation": "TOC",
+                            "Compiler Design": "CD",
+                            "Operating System": "OS",
+                            Databases: "DBMS",
+                            "Computer Networks": "CN",
+                          }[s] || (s.length > 8 ? `${s.slice(0, 7)}…` : s))
+                        }
+                      />
+                      <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} tickFormatter={(v) => `${v}%`} />
+                      <Tooltip formatter={(val) => [`${val}%`, "Accuracy"]} />
                       <Bar dataKey="accuracy" name="Accuracy %" fill="#1e3a8a" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                     </BarChart>
                   </ResponsiveContainer>
