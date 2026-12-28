@@ -165,6 +165,12 @@ export async function ensureSeeded() {
   const totalInserted = await Question.countDocuments();
   console.log(`[Seed] Inserted ${pyqDocs.length} PYQs + ${curatedDocs.length} curated CS practice questions (total: ${totalInserted}).`);
 
+  // Never seed a demo account with a hardcoded password in production
+  if (process.env.NODE_ENV === "production") {
+    console.log("[Seed] Skipping demo account seeding in production.");
+    return { skipped: false, count: totalInserted };
+  }
+
   // Seed Demo User + 4 sample historical attempts so Dashboard/Analytics showcase live persisted data
   let demo = await User.findOne({ email: "demo@gateprep.in" });
   if (!demo) {

@@ -26,7 +26,10 @@ export default function LoginPage() {
     }
   };
 
+  const showDemoQuickLogin = import.meta.env.DEV;
+
   const handleDemo = async () => {
+    if (!showDemoQuickLogin) return;
     setError("");
     setBusy(true);
     try {
@@ -108,17 +111,19 @@ export default function LoginPage() {
           onError={setError}
         />
 
-        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleDemo}
-            className="w-full py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold flex items-center justify-center gap-2 transition"
-          >
-            <Sparkles className="w-4 h-4" />
-            Demo Student Quick Sign-In (demo@gateprep.in)
-          </button>
-        </div>
+        {showDemoQuickLogin && (
+          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleDemo}
+              className="w-full py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold flex items-center justify-center gap-2 transition"
+            >
+              <Sparkles className="w-4 h-4" />
+              Demo Student Quick Sign-In (demo@gateprep.in)
+            </button>
+          </div>
+        )}
 
         <p className="mt-5 text-center text-xs text-slate-500 dark:text-slate-400">
           New to GATEPrep?{" "}

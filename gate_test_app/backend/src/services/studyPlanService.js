@@ -168,7 +168,8 @@ export async function buildDailyStudyOverview(userId, _stream = "CS", todayIso =
       dueDate: t.scheduledDate,
     }));
 
-  const mistakeRevDue = (mistakeData?.revisionSchedule?.due || []).slice(0, 4).map((m) => ({
+  const mistakeRevDueAll = mistakeData?.revisionSchedule?.due || [];
+  const mistakeRevDue = mistakeRevDueAll.slice(0, 4).map((m) => ({
     id: m._id.toString(),
     source: "MISTAKE_NOTEBOOK",
     subject: m.subject,
@@ -234,6 +235,9 @@ export async function buildDailyStudyOverview(userId, _stream = "CS", todayIso =
     missedTasksCount: missedTasks.length,
     missedTasks: missedTasks.slice(0, 8),
     revisionDueToday,
+    mistakeRevisionsDueCount: mistakeRevDueAll.length,
+    mistakeRevisionsDue: mistakeRevDue.slice(0, 3),
+    unresolvedMistakesCount: mistakeData?.stats?.unresolved ?? (mistakeData?.mistakes || []).length,
     weakTopicsFromMistakes: weakTopicsCombined,
     pendingPyqs,
     upcomingTests: {

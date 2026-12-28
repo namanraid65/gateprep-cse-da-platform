@@ -9,6 +9,7 @@ import { User } from "../src/models/User.js";
 import { gradeItem } from "../src/services/gradingService.js";
 import { computeNegativeMarks } from "../src/services/testGeneratorService.js";
 import { setGoogleTokenVerifier } from "../src/routes/authRoutes.js";
+import { assertJwtSecretForProduction } from "../src/middleware/auth.js";
 
 let mongod;
 let app;
@@ -159,11 +160,11 @@ describe("GATEPrep Grading Rules", () => {
 });
 
 describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", () => {
-  it("hides answer keys while in progress, enforces deadline expiration, and blocks duplicate submit", async () => {
+  it("hides answer keys while strict mock is in progress, enforces deadline expiration, and blocks duplicate submit", async () => {
     const startRes = await request(app)
       .post("/api/tests/start")
       .set("Authorization", `Bearer ${token}`)
-      .send({ mode: "CUSTOM", stream: "CS", questionCount: 4, durationMinutes: 30 });
+      .send({ mode: "FULL_MOCK", stream: "CS" });
     expect(startRes.status).toBe(201);
     const attemptId = startRes.body.attemptId;
 
@@ -173,10 +174,18 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
       .set("Authorization", `Bearer ${token}`);
     expect(getRes.status).toBe(200);
     expect(getRes.body.attempt.status).toBe("IN_PROGRESS");
+    expect(getRes.body.attempt.isPracticeMode).toBe(false);
     for (const item of getRes.body.items) {
       expect(item.question.answerKey).toBeUndefined();
       expect(item.question.explanationHtml).toBeUndefined();
     }
+
+    // 1b. Instant check must be blocked on strict FULL_MOCK
+    const blockedCheck = await request(app)
+      .post(`/api/tests/${attemptId}/check`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ order: 1, selectedOption: "A", selectedOptions: ["A"], natAnswer: "1" });
+    expect(blockedCheck.status).toBe(403);
 
     // 2. Autosave response for Q1
     const firstItem = getRes.body.items[0];
@@ -226,6 +235,69 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
     expect(dupSubmit.body.summary.marksObtained).toBe(reviewRes.body.attempt.summary.marksObtained);
   });
 
+  it("redacts answerKey and explanationHtml in Question Bank, Bookmarks, Mistakes, and AI Tutor while a test is IN_PROGRESS", async () => {
+    const startRes = await request(app)
+      .post("/api/tests/start")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "FULL_MOCK", stream: "CS" });
+    expect(startRes.status).toBe(201);
+    const attemptId = startRes.body.attemptId;
+
+    const activeGet = await request(app).get(`/api/tests/${attemptId}`).set("Authorization", `Bearer ${token}`);
+    const firstQ = activeGet.body.items[0].question;
+    expect(firstQ.answerKey).toBeUndefined();
+
+    // Bookmark that active question
+    await request(app)
+      .post(`/api/questions/${firstQ._id}/bookmark`)
+      .set("Authorization", `Bearer ${token}`);
+
+    const [qbRes, bmRes, tutorPinRes, searchRes] = await Promise.all([
+      request(app).get(`/api/questions?search=${encodeURIComponent(firstQ.uid)}`).set("Authorization", `Bearer ${token}`),
+      request(app).get("/api/questions/bookmarks/list").set("Authorization", `Bearer ${token}`),
+      request(app).post("/api/ai/tutor/ask").set("Authorization", `Bearer ${token}`).send({ question: "Explain this", questionUid: firstQ.uid }),
+      request(app).post("/api/ai/recommendations/search").set("Authorization", `Bearer ${token}`).send({ query: "QuickSort BCNF" }),
+    ]);
+
+    expect(qbRes.status).toBe(200);
+    const qbItem = qbRes.body.items.find((x) => x.uid === firstQ.uid);
+    expect(qbItem).toBeTruthy();
+    expect(qbItem.answerHidden).toBe(true);
+    expect(qbItem.answerKey).toBeUndefined();
+    expect(qbItem.explanationHtml).toBeUndefined();
+
+    expect(bmRes.status).toBe(200);
+    const bmItem = bmRes.body.bookmarks.find((x) => x.uid === firstQ.uid);
+    expect(bmItem).toBeTruthy();
+    expect(bmItem.answerHidden).toBe(true);
+    expect(bmItem.answerKey).toBeUndefined();
+    expect(bmItem.explanationHtml).toBeUndefined();
+
+    expect(tutorPinRes.status).toBe(403);
+
+    expect(searchRes.status).toBe(200);
+    for (const r of searchRes.body.results) {
+      if (activeGet.body.items.some((it) => it.question.uid === r.uid)) {
+        expect(r.answerHidden).toBe(true);
+        expect(r.answer_key).toBe("[Hidden during active test]");
+      }
+    }
+
+    // Submit test -> answers MUST be visible again in Question Bank, Bookmarks, and Result Review
+    await request(app).post(`/api/tests/${attemptId}/submit`).set("Authorization", `Bearer ${token}`);
+    const [qbAfter, bmAfter, revAfter] = await Promise.all([
+      request(app).get(`/api/questions?search=${encodeURIComponent(firstQ.uid)}`).set("Authorization", `Bearer ${token}`),
+      request(app).get("/api/questions/bookmarks/list").set("Authorization", `Bearer ${token}`),
+      request(app).get(`/api/tests/${attemptId}`).set("Authorization", `Bearer ${token}`),
+    ]);
+    const qbClean = qbAfter.body.items.find((x) => x.uid === firstQ.uid);
+    const bmClean = bmAfter.body.bookmarks.find((x) => x.uid === firstQ.uid);
+    expect(qbClean.answerKey).toBeDefined();
+    expect(qbClean.explanationHtml).toBeDefined();
+    expect(bmClean.answerKey).toBeDefined();
+    expect(revAfter.body.items[0].question.answerKey).toBeDefined();
+  });
+
   it("requires admin role and independent validation before AI-generated questions become test-eligible", async () => {
     const payload = {
       streams: ["CS"],
@@ -269,11 +341,11 @@ describe("Examination Security, Autosave, Deadline Enforcement & Auto-Submit", (
     expect(valRes.body.question.isValidated).toBe(true);
   });
 
-  it("tracks tab-switch violations on server and auto-submits on the 3rd violation", async () => {
+  it("tracks tab-switch violations on server and auto-submits on the 3rd violation in strict FULL_MOCK mode", async () => {
     const startRes = await request(app)
       .post("/api/tests/start")
       .set("Authorization", `Bearer ${token}`)
-      .send({ mode: "CUSTOM", stream: "CS", questionCount: 4, durationMinutes: 30 });
+      .send({ mode: "FULL_MOCK", stream: "CS" });
     expect(startRes.status).toBe(201);
     const attemptId = startRes.body.attemptId;
 
@@ -426,6 +498,11 @@ describe("AI/ML Adaptive Engine, RAG Tutor, Study Planner & Graceful Fallback", 
         .send({ mode: "ADAPTIVE", questionCount: 4, durationMinutes: 25 });
       expect(startAdaptive.status).toBe(201);
       expect(startAdaptive.body.questionCount).toBeGreaterThan(0);
+
+      // Submit adaptive test so subsequent AI Tutor practice_question check isn't blocked by active-test guard
+      await request(app)
+        .post(`/api/tests/${startAdaptive.body.attemptId}/submit`)
+        .set("Authorization", `Bearer ${token}`);
 
       // 3. AI GATE Tutor + Hint-First + Practice Gen + Misconception + Report + History
       const ctxRes = await request(app)
@@ -623,5 +700,25 @@ describe("Dynamic Yearly Syllabus & Out-of-Syllabus Exclusion", () => {
     expect(Array.isArray(trendRes.body.subjects)).toBe(true);
     expect(trendRes.body.subjects.some((s) => s.subject === "Algorithms")).toBe(true);
     expect(trendRes.body.highProbabilitySubtopics.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("refuses to start in production without a strong JWT_SECRET", () => {
+    const prevEnv = process.env.NODE_ENV;
+    const prevSecret = process.env.JWT_SECRET;
+    try {
+      process.env.NODE_ENV = "production";
+      delete process.env.JWT_SECRET;
+      expect(() => assertJwtSecretForProduction()).toThrow(/JWT_SECRET/i);
+
+      process.env.JWT_SECRET = "gateprep_dev_secret_change_in_production_2027";
+      expect(() => assertJwtSecretForProduction()).toThrow(/JWT_SECRET/i);
+
+      process.env.JWT_SECRET = "a-real-production-secret-at-least-32-chars-long";
+      expect(() => assertJwtSecretForProduction()).not.toThrow();
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+      if (prevSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = prevSecret;
+    }
   });
 });

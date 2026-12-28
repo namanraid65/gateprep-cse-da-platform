@@ -406,13 +406,22 @@ export default function QuestionBankPage() {
                   >
                     <Bookmark className="w-3 h-3" /> {bookmarkedIds.has(String(q._id)) ? "Saved" : "Bookmark"}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowAnswers((p) => ({ ...p, [q._id]: !p[q._id] }))}
-                    className="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold flex items-center gap-1"
-                  >
-                    <Eye className="w-3 h-3" /> {showAnswers[q._id] ? "Hide Key" : "Show Key"}
-                  </button>
+                  {q.answerHidden ? (
+                    <span
+                      className="px-2.5 py-1 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[11px] font-semibold"
+                      title={q.answerHiddenReason}
+                    >
+                      Key Hidden (Active Test)
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowAnswers((p) => ({ ...p, [q._id]: !p[q._id] }))}
+                      className="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold flex items-center gap-1"
+                    >
+                      <Eye className="w-3 h-3" /> {showAnswers[q._id] ? "Hide Key" : "Show Key"}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -454,7 +463,7 @@ export default function QuestionBankPage() {
                 </div>
               )}
 
-              {showAnswers[q._id] && (
+              {showAnswers[q._id] && !q.answerHidden && (
                 <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-[13.5px] space-y-2">
                   <div className="font-bold text-emerald-700 dark:text-emerald-400 text-xs uppercase tracking-wide">
                     Official Answer: {q.answerKey}

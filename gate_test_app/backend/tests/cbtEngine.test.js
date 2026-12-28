@@ -3,6 +3,7 @@ import request from "supertest";
 import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import { createApp } from "../src/app.js";
+import { Question } from "../src/models/Question.js";
 import { TestAttempt } from "../src/models/TestAttempt.js";
 import { ensureSeeded } from "../src/seed/seedDatabase.js";
 import { checkAndEnforceDeadline } from "../src/services/timerService.js";
@@ -69,6 +70,20 @@ describe("GATE CBT Examination Modes, Edge Cases & Post-Exam Analytics", () => {
     expect(fullCsRes.status).toBe(201);
     expect(fullCsRes.body.questionCount).toBe(65);
     expect(fullCsRes.body.totalMarks).toBe(100);
+
+    // Verify mock order: GA first (Q1-Q10), then Technical 1-mark (Q11-Q35), then Technical 2-mark (Q36-Q65), with subjects shuffled within groups
+    const mockGet = await request(app)
+      .get(`/api/tests/${fullCsRes.body.attemptId}`)
+      .set("Authorization", `Bearer ${token}`);
+    const mockItems = mockGet.body.items;
+    const gaSlice = mockItems.slice(0, 10);
+    const tech1Slice = mockItems.slice(10, 35);
+    const tech2Slice = mockItems.slice(35, 65);
+    expect(gaSlice.every((it) => it.subject === "General Aptitude" || it.question?.subject === "General Aptitude")).toBe(true);
+    expect(tech1Slice.every((it) => it.marks === 1 && it.question?.subject !== "General Aptitude")).toBe(true);
+    expect(tech2Slice.every((it) => it.marks === 2 && it.question?.subject !== "General Aptitude")).toBe(true);
+    expect(new Set(tech1Slice.map((it) => it.question?.subject)).size).toBeGreaterThan(3);
+    expect(new Set(tech2Slice.map((it) => it.question?.subject)).size).toBeGreaterThan(3);
 
     expect(daRejectRes.status).toBe(400);
   });
@@ -143,11 +158,11 @@ describe("GATE CBT Examination Modes, Edge Cases & Post-Exam Analytics", () => {
     expect(typeof sm.accuracy).toBe("number");
   });
 
-  it("auto-submits expired tests on the server even when client browser is closed", async () => {
+  it("auto-submits expired strict FULL_MOCK exams on the server even when client browser is closed", async () => {
     const startRes = await request(app)
       .post("/api/tests/start")
       .set("Authorization", `Bearer ${token}`)
-      .send({ mode: "CUSTOM", stream: "CS", questionCount: 4, durationMinutes: 10 });
+      .send({ mode: "FULL_MOCK", stream: "CS" });
     expect(startRes.status).toBe(201);
     const attemptId = startRes.body.attemptId;
 
@@ -169,6 +184,73 @@ describe("GATE CBT Examination Modes, Edge Cases & Post-Exam Analytics", () => {
     expect(lateSave.status).toBe(409);
     expect(lateSave.body.locked).toBe(true);
     expect(lateSave.body.status).toBe("AUTO_SUBMITTED");
+  });
+
+  it("supports Practice Mode with instant answer checking, zero proctoring/auto-submit, and records analytics + mistakes", async () => {
+    const pracReg = await request(app).post("/api/auth/register").send({
+      name: "Practice Student",
+      email: "prac_mode@test.com",
+      password: "Password123",
+      targetStream: "CS",
+    });
+    expect(pracReg.status).toBe(201);
+    const pracToken = pracReg.body.token;
+
+    const startRes = await request(app)
+      .post("/api/tests/start")
+      .set("Authorization", `Bearer ${pracToken}`)
+      .send({ mode: "TOPIC", stream: "CS", subjects: ["Operating System"], qtypes: ["MCQ"], questionCount: 2, durationMinutes: 5 });
+    expect(startRes.status).toBe(201);
+    expect(startRes.body.isPracticeMode).toBe(true);
+    const pId = startRes.body.attemptId;
+
+    // Deadline expiry & proctoring violations must NOT auto-submit Practice sessions
+    const pastDeadline = new Date(Date.now() - 60000);
+    const attDoc = await TestAttempt.findByIdAndUpdate(pId, { $set: { deadlineAt: pastDeadline } }, { new: true });
+    expect(await checkAndEnforceDeadline(attDoc, new Date())).toBe(false);
+
+    for (let s = 0; s < 4; s++) {
+      const vRes = await request(app)
+        .post(`/api/tests/${pId}/violation`)
+        .set("Authorization", `Bearer ${pracToken}`)
+        .send({ type: "TAB_SWITCH", detail: "Allowed in practice" });
+      expect(vRes.status).toBe(200);
+      expect(vRes.body.autoSubmitted).toBe(false);
+      expect(vRes.body.isPracticeMode).toBe(true);
+    }
+
+    const fetchRes = await request(app).get(`/api/tests/${pId}`).set("Authorization", `Bearer ${pracToken}`);
+    expect(fetchRes.status).toBe(200);
+    expect(fetchRes.body.attempt.isPracticeMode).toBe(true);
+    expect(fetchRes.body.items[0].question.answerKey).toBeUndefined();
+
+    // Check Q1 with an intentionally wrong option so Mistake Notebook logs it when finished
+    const fullQ1 = await Question.findById(fetchRes.body.items[0].questionId).lean();
+    const wrongOpt = ["A", "B", "C", "D"].find((c) => c !== fullQ1.answerKey) || "D";
+    const checkRes = await request(app)
+      .post(`/api/tests/${pId}/check`)
+      .set("Authorization", `Bearer ${pracToken}`)
+      .send({ order: 1, selectedOption: wrongOpt, timeSpentDelta: 10 });
+    expect(checkRes.status).toBe(200);
+    expect(checkRes.body.checked).toBe(true);
+    expect(checkRes.body.result.isCorrect).toBe(false);
+    expect(checkRes.body.result.answerKey).toBe(fullQ1.answerKey);
+    expect(checkRes.body.result.explanationHtml).toBeTruthy();
+
+    // Finish Practice -> must record in Analytics and Mistake Notebook
+    const finishRes = await request(app).post(`/api/tests/${pId}/submit`).set("Authorization", `Bearer ${pracToken}`);
+    expect(finishRes.status).toBe(200);
+    expect(finishRes.body.status).toBe("SUBMITTED");
+
+    const [anRes, mkRes] = await Promise.all([
+      request(app).get("/api/analytics/overview").set("Authorization", `Bearer ${pracToken}`),
+      request(app).get("/api/mistakes").set("Authorization", `Bearer ${pracToken}`),
+    ]);
+    expect(anRes.status).toBe(200);
+    expect(anRes.body.kpis.totalTests).toBe(1);
+    expect(mkRes.status).toBe(200);
+    expect(mkRes.body.mistakes.length).toBe(1);
+    expect(mkRes.body.mistakes[0].uid).toBe(fullQ1.uid);
   });
 
   it("computes honest zeroed empty states for new users and real syllabus/streak/readiness/dailyGoal metrics after activity", async () => {

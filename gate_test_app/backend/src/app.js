@@ -5,6 +5,7 @@ import { fileURLToPath } from "url";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
+import { rateLimit } from "express-rate-limit";
 
 import authRoutes from "./routes/authRoutes.js";
 import questionRoutes from "./routes/questionRoutes.js";
@@ -20,6 +21,27 @@ const FRONTEND_DIST = path.resolve(__dirname, "../../frontend/dist");
 
 export function createApp() {
   const app = express();
+  if (process.env.NODE_ENV === "production") {
+    app.set("trust proxy", 1);
+  }
+
+  const isTest = process.env.NODE_ENV === "test";
+  const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: () => isTest,
+    message: { error: "Too many authentication attempts. Please try again in a few minutes." },
+  });
+  const aiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: () => isTest,
+    message: { error: "Too many AI Tutor / ML requests. Please wait a moment and try again." },
+  });
 
   app.use(
     helmet({
@@ -45,11 +67,14 @@ export function createApp() {
     res.json({ ok: true, service: "GATEPrep API", time: new Date().toISOString() });
   });
 
+  app.use("/api/auth/login", authLimiter);
+  app.use("/api/auth/register", authLimiter);
+  app.use("/api/auth/google", authLimiter);
   app.use("/api/auth", authRoutes);
   app.use("/api/questions", questionRoutes);
   app.use("/api/tests", testRoutes);
   app.use("/api/analytics", analyticsRoutes);
-  app.use("/api/ai", aiRoutes);
+  app.use("/api/ai", aiLimiter, aiRoutes);
   app.use("/api/syllabus-progress", syllabusProgressRoutes);
   app.use("/api/mistakes", mistakeRoutes);
 

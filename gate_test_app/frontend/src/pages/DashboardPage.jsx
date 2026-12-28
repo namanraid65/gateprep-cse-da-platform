@@ -130,6 +130,21 @@ export default function DashboardPage() {
     }
   };
 
+  const launchMistakeDrill = async (key = "today_mistake_drill") => {
+    setStartingKey(key);
+    setError("");
+    try {
+      const res = await apiRequest("/mistakes/practice-test", {
+        method: "POST",
+        body: { stream, onlyUnresolved: true, count: 15, durationMinutes: 25 },
+      });
+      navigate(`/exam/${res.attemptId}`);
+    } catch (err) {
+      setError(err.message || "Could not launch mistake revision drill");
+      setStartingKey("");
+    }
+  };
+
   if (loading) {
     return (
       <AppShell title="Dashboard">
@@ -147,6 +162,18 @@ export default function DashboardPage() {
   const revisionTasks = data?.todayRevisionTasks || [];
   const upcomingMock = data?.upcomingMock;
   const continueLearning = data?.continueLearning;
+
+  const dueMistakeItems =
+    po?.mistakeRevisionsDue ??
+    (po?.revisionDueToday || []).filter((r) => r.source === "MISTAKE_NOTEBOOK");
+  const dueMistakeCount =
+    typeof po?.mistakeRevisionsDueCount === "number"
+      ? po.mistakeRevisionsDueCount
+      : dueMistakeItems.length;
+  const unresolvedMistakeCount =
+    typeof po?.unresolvedMistakesCount === "number" ? po.unresolvedMistakesCount : 0;
+  const primaryWeakTopic = data?.weakTopics?.[0] || null;
+  const primaryMistakeTopic = !primaryWeakTopic ? po?.weakTopicsFromMistakes?.[0] || null : null;
 
   const dailyPct = po?.dailyGoalProgress
     ? po.dailyGoalProgress.pct
@@ -346,6 +373,134 @@ export default function DashboardPage() {
           <h2 id="dash-today-heading" className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             2. What Should I Study Today?
           </h2>
+
+          {/* Today Summary Card: Due Mistake Revisions, One Weak Topic & 15-Question Drill */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-blue-700 dark:text-blue-400" /> Today
+              </h3>
+              <Link to="/study-planner" className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline">
+                Study Planner →
+              </Link>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              {/* 1. Due Mistake Revisions */}
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-col justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-600 dark:text-slate-300">Due Mistake Revisions</span>
+                    <Link to="/mistakes" className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline">
+                      Notebook
+                    </Link>
+                  </div>
+                  {dueMistakeCount > 0 ? (
+                    <>
+                      <div className="text-lg font-bold text-amber-700 dark:text-amber-400">{dueMistakeCount} due</div>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {dueMistakeItems[0]?.label || "Scheduled for spaced revision today"}
+                      </p>
+                    </>
+                  ) : unresolvedMistakeCount > 0 ? (
+                    <>
+                      <div className="text-lg font-bold text-slate-900 dark:text-white">0 due</div>
+                      <p className="text-[11px] text-slate-500">
+                        {unresolvedMistakeCount} unresolved mistake(s) tracked; none due today.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-[11px] text-slate-500 pt-1">
+                      Not enough data yet — no mistake revisions logged.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* 2. One Weak Topic */}
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-col justify-between gap-2">
+                <div className="space-y-1">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">Weak Topic Focus</span>
+                  {primaryWeakTopic ? (
+                    <>
+                      <div className="font-bold text-slate-900 dark:text-white line-clamp-1">{primaryWeakTopic.topic}</div>
+                      <p className="text-[11px] text-slate-500">
+                        {primaryWeakTopic.subject} ·{" "}
+                        <span className="font-semibold text-rose-600">{primaryWeakTopic.accuracy}% acc</span>{" "}
+                        ({primaryWeakTopic.incorrect} incorrect)
+                      </p>
+                    </>
+                  ) : primaryMistakeTopic ? (
+                    <>
+                      <div className="font-bold text-slate-900 dark:text-white line-clamp-1">{primaryMistakeTopic.topic}</div>
+                      <p className="text-[11px] text-slate-500">
+                        {primaryMistakeTopic.subject} · {primaryMistakeTopic.mistakeCount} mistake(s) logged
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-[11px] text-slate-500 pt-1">
+                      Not enough data yet — complete a practice session or mock test to identify a weak topic.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* 3. 15-Question Drill */}
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-col justify-between gap-2">
+                <div className="space-y-1">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">15-Question Drill</span>
+                  <p className="text-[11px] text-slate-500">
+                    {primaryWeakTopic
+                      ? `Up to 15 practice Qs on ${primaryWeakTopic.topic} (instant answers).`
+                      : dueMistakeCount > 0
+                      ? "Practice up to 15 unresolved questions from your Mistake Notebook."
+                      : "No weak topic yet — run a 15-Q baseline practice to calibrate."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={startingKey === "today_15q_drill"}
+                  onClick={() => {
+                    if (primaryWeakTopic) {
+                      launchDrill(
+                        {
+                          mode: "TOPIC",
+                          subjects: [primaryWeakTopic.subject],
+                          subtopics: [primaryWeakTopic.topic],
+                          questionCount: 15,
+                          durationMinutes: 30,
+                          title: `Today's 15-Q Drill: ${primaryWeakTopic.topic}`,
+                        },
+                        "today_15q_drill"
+                      );
+                    } else if (dueMistakeCount > 0) {
+                      launchMistakeDrill("today_15q_drill");
+                    } else {
+                      launchDrill(
+                        {
+                          mode: "CUSTOM",
+                          stream,
+                          questionCount: 15,
+                          durationMinutes: 30,
+                          title: "Today's 15-Q Baseline Practice",
+                        },
+                        "today_15q_drill"
+                      );
+                    }
+                  }}
+                  className="w-full py-2 px-3 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  {startingKey === "today_15q_drill"
+                    ? "Starting..."
+                    : primaryWeakTopic
+                    ? "Start Weak-Topic Drill"
+                    : dueMistakeCount > 0
+                    ? "Revise Due Mistakes"
+                    : "Start 15-Q Baseline"}
+                </button>
+              </div>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Today's Study Plan + Daily Goal Progress */}

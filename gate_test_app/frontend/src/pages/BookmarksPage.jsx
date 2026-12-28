@@ -49,12 +49,18 @@ export default function BookmarksPage() {
                     #{i + 1} · {q.subject} / {q.subtopic} · <span className="text-blue-700 dark:text-blue-400">{q.qtype} ({q.marks}M)</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setRevealed((r) => ({ ...r, [q._id]: !r[q._id] }))}
-                      className="px-2.5 py-1 rounded bg-blue-50 dark:bg-blue-950 text-blue-800 dark:text-blue-300 text-xs font-semibold flex items-center gap-1"
-                    >
-                      <Eye className="w-3.5 h-3.5" /> {revealed[q._id] ? "Hide Answer" : "Show Answer"}
-                    </button>
+                    {q.answerHidden ? (
+                      <span className="px-2.5 py-1 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-xs font-semibold">
+                        Answer Hidden (Active Test)
+                      </span>
+                    ) : (
+                      <button
+                        onClick={() => setRevealed((r) => ({ ...r, [q._id]: !r[q._id] }))}
+                        className="px-2.5 py-1 rounded bg-blue-50 dark:bg-blue-950 text-blue-800 dark:text-blue-300 text-xs font-semibold flex items-center gap-1"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> {revealed[q._id] ? "Hide Answer" : "Show Answer"}
+                      </button>
+                    )}
                     <button
                       onClick={() => removeBookmark(q._id)}
                       className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
@@ -103,7 +109,7 @@ export default function BookmarksPage() {
                   </div>
                 )}
 
-                {revealed[q._id] && (
+                {revealed[q._id] && !q.answerHidden && (
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-[13.5px] space-y-2">
                     <div className="font-bold text-emerald-700 dark:text-emerald-400 text-xs uppercase tracking-wide">
                       Official Answer: {q.answerKey}

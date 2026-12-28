@@ -11,9 +11,12 @@ import {
 import {
   checkAndEnforceDeadline,
   finalizeAttempt,
+  isStrictExamMode,
 } from "../services/timerService.js";
+import { gradeItem } from "../services/gradingService.js";
 import { selectAdaptiveQuestions } from "../services/mlClientService.js";
 import { getMistakeNotebookData, updateMistakeEntry } from "../services/mistakeService.js";
+import { getActiveHiddenQuestionSets, redactQuestionDoc } from "../services/activeAttemptGuard.js";
 
 const router = express.Router();
 
@@ -56,6 +59,7 @@ router.post("/start", requireAuth, async (req, res, next) => {
     const isFullMock = cfg.mode === "FULL_MOCK";
     const isPyqPaper = cfg.mode === "PYQ_PAPER";
     const isAdaptive = cfg.mode === "ADAPTIVE";
+    const isPracticeMode = !isStrictExamMode(cfg.mode);
 
     let questions;
     if (isAdaptive) {
@@ -102,6 +106,7 @@ router.post("/start", requireAuth, async (req, res, next) => {
       title: autoTitle,
       mode: cfg.mode,
       stream: cfg.stream,
+      isPracticeMode,
       config: {
         durationMinutes,
         totalMarks,
@@ -124,6 +129,7 @@ router.post("/start", requireAuth, async (req, res, next) => {
     res.status(201).json({
       attemptId: attempt._id,
       status: attempt.status,
+      isPracticeMode,
       startedAt: attempt.startedAt,
       deadlineAt: attempt.deadlineAt,
       serverNow: new Date(),
@@ -145,7 +151,7 @@ router.get("/", requireAuth, async (req, res, next) => {
 
     const now = new Date();
     for (const att of attempts) {
-      if (att.status === "IN_PROGRESS" && now.getTime() >= att.deadlineAt.getTime()) {
+      if (att.status === "IN_PROGRESS" && isStrictExamMode(att.mode) && !att.isPracticeMode && now.getTime() >= att.deadlineAt.getTime()) {
         const fullAtt = await TestAttempt.findById(att._id);
         if (fullAtt) {
           await finalizeAttempt(fullAtt, "AUTO_SUBMITTED", fullAtt.deadlineAt);
@@ -208,10 +214,16 @@ router.get("/mistakes", requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
     }
     const stream = "CS";
-    const data = await getMistakeNotebookData(req.user._id, { ...req.query, stream });
+    const [data, { idSet }] = await Promise.all([
+      getMistakeNotebookData(req.user._id, { ...req.query, stream }),
+      getActiveHiddenQuestionSets(req.user._id),
+    ]);
+    const redactedMistakes = (data.mistakes || []).map((m) => redactQuestionDoc(m, idSet));
     res.json({
       ...data,
-      total: data.mistakes.length,
+      mistakes: redactedMistakes,
+      unattempted: (data.unattempted || []).map((u) => redactQuestionDoc(u, idSet)),
+      total: redactedMistakes.length,
     });
   } catch (err) {
     next(err);
@@ -254,12 +266,15 @@ router.get("/:id/time", requireAuth, async (req, res, next) => {
     }
     const now = new Date();
     await checkAndEnforceDeadline(attempt, now);
+    const isPractice = Boolean(attempt.isPracticeMode) || !isStrictExamMode(attempt.mode);
     const isCompleted = attempt.status !== "IN_PROGRESS";
     res.json({
       status: attempt.status,
+      isPracticeMode: isPractice,
       serverNow: now,
       deadlineAt: attempt.deadlineAt,
-      remainingSeconds: isCompleted ? 0 : Math.max(0, Math.floor((attempt.deadlineAt.getTime() - now.getTime()) / 1000)),
+      remainingSeconds:
+        isCompleted || isPractice ? 0 : Math.max(0, Math.floor((attempt.deadlineAt.getTime() - now.getTime()) / 1000)),
     });
   } catch (err) {
     next(err);
@@ -280,13 +295,10 @@ router.get("/:id", requireAuth, async (req, res, next) => {
 
     const qIds = attempt.items.map((it) => it.questionId);
     const isCompleted = attempt.status !== "IN_PROGRESS";
+    const isPractice = Boolean(attempt.isPracticeMode) || !isStrictExamMode(attempt.mode);
 
-    // Strict security: never expose answers/explanations before submission!
-    const projection = isCompleted
-      ? {}
-      : { answerKey: 0, natMin: 0, natMax: 0, explanationHtml: 0, distractorNotes: 0 };
-
-    const questions = await Question.find({ _id: { $in: qIds } }, projection).lean();
+    // Fetch full docs on server, then strip answer data for any unchecked/unsubmitted items
+    const questions = await Question.find({ _id: { $in: qIds } }).lean();
     const qMap = new Map(questions.map((q) => [q._id.toString(), q]));
 
     const bookmarkSet = new Set((req.user.bookmarks || []).map((b) => b.toString()));
@@ -295,8 +307,18 @@ router.get("/:id", requireAuth, async (req, res, next) => {
       : new Map();
 
     const populatedItems = attempt.items.map((it) => {
-      const q = qMap.get(it.questionId.toString());
-      const resObj = resultMap.get(it.order) || null;
+      const rawQ = qMap.get(it.questionId.toString());
+      const canSeeAnswer = isCompleted || (isPractice && Boolean(it.checked));
+      let q = rawQ || null;
+      if (q && !canSeeAnswer) {
+        const { answerKey, natMin, natMax, explanationHtml, distractorNotes, ...safeQ } = q;
+        q = safeQ;
+      }
+      const resObj = isCompleted
+        ? resultMap.get(it.order) || null
+        : isPractice && it.checked && it.checkResult
+        ? it.checkResult
+        : null;
       return {
         order: it.order,
         sectionName: it.sectionName,
@@ -307,16 +329,18 @@ router.get("/:id", requireAuth, async (req, res, next) => {
         timeSpentSeconds: it.timeSpentSeconds,
         marks: it.marks,
         negativeMarks: it.negativeMarks,
+        checked: Boolean(it.checked),
         questionId: it.questionId,
         bookmarked: bookmarkSet.has(it.questionId.toString()),
-        question: q || null,
+        question: q,
         review: resObj,
       };
     });
 
-    const remainingSeconds = isCompleted
-      ? 0
-      : Math.max(0, Math.floor((attempt.deadlineAt.getTime() - now.getTime()) / 1000));
+    const remainingSeconds =
+      isCompleted || isPractice
+        ? 0
+        : Math.max(0, Math.floor((attempt.deadlineAt.getTime() - now.getTime()) / 1000));
 
     res.json({
       attempt: {
@@ -324,6 +348,7 @@ router.get("/:id", requireAuth, async (req, res, next) => {
         title: attempt.title,
         mode: attempt.mode,
         stream: attempt.stream,
+        isPracticeMode: isPractice,
         config: attempt.config,
         status: attempt.status,
         startedAt: attempt.startedAt,
@@ -332,7 +357,9 @@ router.get("/:id", requireAuth, async (req, res, next) => {
         currentQuestionIndex: attempt.currentQuestionIndex,
         remainingSeconds,
         serverNow: now,
-        proctoring: attempt.proctoring || { tabSwitchCount: 0, maxTabSwitches: 3, autoSubmittedReason: "", events: [] },
+        proctoring: isPractice
+          ? { tabSwitchCount: 0, maxTabSwitches: 0, autoSubmittedReason: "", events: [] }
+          : attempt.proctoring || { tabSwitchCount: 0, maxTabSwitches: 3, autoSubmittedReason: "", events: [] },
         summary: isCompleted ? attempt.summary : null,
       },
       items: populatedItems,
@@ -399,14 +426,20 @@ router.put("/:id/response", requireAuth, async (req, res, next) => {
     const maxItemBudget = Math.max(0, elapsedAttemptSec - otherItemsTime);
     const nextItemTime = Math.min(maxItemBudget, Number(item.timeSpentSeconds || 0) + Number(timeSpentDelta || 0));
 
-    const updateSet = {
-      "items.$.status": status,
-      "items.$.selectedOption": selectedOption,
-      "items.$.selectedOptions": [...new Set(selectedOptions)].sort(),
-      "items.$.natAnswer": natAnswer,
-      "items.$.timeSpentSeconds": nextItemTime,
-      "items.$.lastUpdatedAt": now,
-    };
+    // Once a question is checked in Practice mode, lock its submitted answer so analytics & mistakes remain accurate
+    const updateSet = item.checked
+      ? {
+          "items.$.timeSpentSeconds": nextItemTime,
+          "items.$.lastUpdatedAt": now,
+        }
+      : {
+          "items.$.status": status,
+          "items.$.selectedOption": selectedOption,
+          "items.$.selectedOptions": [...new Set(selectedOptions)].sort(),
+          "items.$.natAnswer": natAnswer,
+          "items.$.timeSpentSeconds": nextItemTime,
+          "items.$.lastUpdatedAt": now,
+        };
     if (typeof currentQuestionIndex === "number" && currentQuestionIndex < attempt.items.length) {
       updateSet.currentQuestionIndex = currentQuestionIndex;
     }
@@ -438,7 +471,131 @@ router.put("/:id/response", requireAuth, async (req, res, next) => {
   }
 });
 
-// Submit test (idempotent & deadline-aware)
+// Instant per-question answer check in Practice Mode (disabled in strict FULL_MOCK / PYQ_PAPER)
+router.post("/:id/check", requireAuth, async (req, res, next) => {
+  try {
+    const attempt = await TestAttempt.findById(req.params.id);
+    if (!attempt) return res.status(404).json({ error: "Test attempt not found" });
+    if (attempt.userId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ error: "Access denied" });
+    }
+    const isPractice = Boolean(attempt.isPracticeMode) || !isStrictExamMode(attempt.mode);
+    if (!isPractice) {
+      return res.status(403).json({ error: "Instant answer checking is disabled in strict Mock/PYQ examination mode." });
+    }
+    if (attempt.status !== "IN_PROGRESS") {
+      return res.status(409).json({ error: "Practice session is already finished." });
+    }
+
+    const parsed = responseSchema.safeParse({ ...req.body, status: "ANSWERED" });
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid answer payload" });
+    }
+    const { order, selectedOption, selectedOptions, natAnswer, timeSpentDelta, currentQuestionIndex } = parsed.data;
+    const item = attempt.items.find((it) => it.order === order);
+    if (!item) return res.status(404).json({ error: `Question #${order} not found in this session` });
+
+    const q = await Question.findById(item.questionId).lean();
+    if (!q) return res.status(404).json({ error: "Question record missing" });
+
+    if (item.checked && item.checkResult) {
+      return res.json({
+        checked: true,
+        order,
+        status: item.status,
+        selectedOption: item.selectedOption,
+        selectedOptions: item.selectedOptions,
+        natAnswer: item.natAnswer,
+        result: {
+          ...(item.checkResult.toObject?.() || item.checkResult),
+          answerKey: q.answerKey,
+          explanationHtml: q.explanationHtml || "",
+        },
+      });
+    }
+
+    const hasAns =
+      (q.qtype === "MCQ" && /^[A-D]$/.test(selectedOption)) ||
+      (q.qtype === "MSQ" && selectedOptions.length > 0) ||
+      (q.qtype === "NAT" && natAnswer.trim() !== "");
+    if (!hasAns) {
+      return res.status(400).json({ error: "Please select or enter an answer before submitting this question." });
+    }
+
+    const now = new Date();
+    const elapsedAttemptSec = Math.max(0, Math.ceil((now.getTime() - attempt.startedAt.getTime()) / 1000) + 5);
+    const otherItemsTime = attempt.items.reduce(
+      (sum, it) => (it.order === order ? sum : sum + Number(it.timeSpentSeconds || 0)),
+      0
+    );
+    const maxItemBudget = Math.max(0, elapsedAttemptSec - otherItemsTime);
+    const nextTime = Math.min(maxItemBudget, Number(item.timeSpentSeconds || 0) + Number(timeSpentDelta || 0));
+
+    const sortedOpts = [...new Set(selectedOptions)].sort();
+    const graded = gradeItem(
+      {
+        order: item.order,
+        questionId: item.questionId,
+        qtype: item.qtype,
+        marks: item.marks,
+        negativeMarks: item.negativeMarks,
+        status: "ANSWERED",
+        selectedOption,
+        selectedOptions: sortedOpts,
+        natAnswer,
+      },
+      q,
+      {
+        negativeMarkingEnabled: attempt.config?.negativeMarkingEnabled !== false,
+        natTolerance: attempt.config?.natTolerance ?? 0.005,
+      }
+    );
+
+    const checkResult = {
+      isCorrect: graded.isCorrect,
+      isAttempted: graded.isAttempted,
+      isMTA: graded.isMTA,
+      marksAwarded: graded.marksAwarded,
+      negativeDeducted: graded.negativeDeducted,
+      userAnswerDisplay: graded.userAnswerDisplay,
+      correctAnswerDisplay: graded.correctAnswerDisplay,
+    };
+
+    const updateSet = {
+      "items.$.status": "ANSWERED",
+      "items.$.selectedOption": selectedOption,
+      "items.$.selectedOptions": sortedOpts,
+      "items.$.natAnswer": natAnswer,
+      "items.$.timeSpentSeconds": nextTime,
+      "items.$.lastUpdatedAt": now,
+      "items.$.checked": true,
+      "items.$.checkResult": checkResult,
+    };
+    if (typeof currentQuestionIndex === "number" && currentQuestionIndex < attempt.items.length) {
+      updateSet.currentQuestionIndex = currentQuestionIndex;
+    }
+
+    await TestAttempt.updateOne({ _id: attempt._id, "items.order": order }, { $set: updateSet });
+
+    res.json({
+      checked: true,
+      order,
+      status: "ANSWERED",
+      selectedOption,
+      selectedOptions: sortedOpts,
+      natAnswer,
+      result: {
+        ...checkResult,
+        answerKey: q.answerKey,
+        explanationHtml: q.explanationHtml || "",
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Submit test (idempotent & deadline-aware; practice sessions submit manually without deadline auto-submit)
 router.post("/:id/submit", requireAuth, async (req, res, next) => {
   try {
     const attempt = await TestAttempt.findById(req.params.id);
@@ -449,7 +606,8 @@ router.post("/:id/submit", requireAuth, async (req, res, next) => {
 
     const now = new Date();
     if (attempt.status === "IN_PROGRESS") {
-      const subType = now.getTime() >= attempt.deadlineAt.getTime() ? "AUTO_SUBMITTED" : "SUBMITTED";
+      const strict = isStrictExamMode(attempt.mode) && !attempt.isPracticeMode;
+      const subType = strict && now.getTime() >= attempt.deadlineAt.getTime() ? "AUTO_SUBMITTED" : "SUBMITTED";
       await finalizeAttempt(attempt, subType, now);
     }
 
@@ -476,6 +634,19 @@ router.post("/:id/violation", requireAuth, async (req, res, next) => {
     if (!attempt) return res.status(404).json({ error: "Test attempt not found" });
     if (attempt.userId.toString() !== req.user._id.toString()) {
       return res.status(403).json({ error: "Access denied" });
+    }
+
+    const isPractice = Boolean(attempt.isPracticeMode) || !isStrictExamMode(attempt.mode);
+    if (isPractice) {
+      return res.json({
+        locked: false,
+        autoSubmitted: false,
+        isPracticeMode: true,
+        status: attempt.status,
+        tabSwitchCount: 0,
+        maxTabSwitches: 0,
+        remainingWarnings: 0,
+      });
     }
 
     const now = new Date();

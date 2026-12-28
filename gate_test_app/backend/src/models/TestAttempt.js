@@ -25,6 +25,16 @@ const attemptItemSchema = new mongoose.Schema(
     natAnswer: { type: String, default: "" },
     timeSpentSeconds: { type: Number, default: 0 },
     lastUpdatedAt: { type: Date, default: null },
+    checked: { type: Boolean, default: false },
+    checkResult: {
+      isCorrect: { type: Boolean },
+      isAttempted: { type: Boolean },
+      isMTA: { type: Boolean },
+      marksAwarded: { type: Number },
+      negativeDeducted: { type: Number },
+      userAnswerDisplay: { type: String },
+      correctAnswerDisplay: { type: String },
+    },
   },
   { _id: false }
 );
@@ -57,6 +67,7 @@ const testAttemptSchema = new mongoose.Schema(
       index: true,
     },
     stream: { type: String, enum: ["CS"], default: "CS" },
+    isPracticeMode: { type: Boolean, default: false },
     config: {
       durationMinutes: { type: Number, required: true },
       totalMarks: { type: Number, required: true },

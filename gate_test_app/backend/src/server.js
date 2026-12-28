@@ -2,9 +2,11 @@ import dotenv from "dotenv";
 import { connectDB, disconnectDB } from "./utils/db.js";
 import { ensureSeeded } from "./seed/seedDatabase.js";
 import { createApp } from "./app.js";
+import { assertJwtSecretForProduction } from "./middleware/auth.js";
 import { startExpirySweeper, stopExpirySweeper } from "./services/timerService.js";
 
 dotenv.config();
+assertJwtSecretForProduction();
 
 const PORT = Number(process.env.PORT) || 5000;
 

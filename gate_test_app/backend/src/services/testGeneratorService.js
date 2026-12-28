@@ -339,8 +339,8 @@ export async function generateFullMockQuestions({ stream = "CS", selectedSubject
     }
   }
 
-  // Order cleanly: GA (1M then 2M) -> Technical (1M grouped then 2M or natural mix across subjects)
-  return [...pickedGa, ...pickedTech1, ...pickedTech2];
+  // Order cleanly: GA first (1M then 2M), then Technical 1M (subjects shuffled), then Technical 2M (subjects shuffled)
+  return [...pickedGa, ...shuffle(pickedTech1), ...shuffle(pickedTech2)];
 }
 
 export async function selectQuestionsForTest(params) {

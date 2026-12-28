@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import katex from "katex";
+import DOMPurify from "dompurify";
 
 /**
  * Renders question statements, options, code blocks, tables, diagrams, and explanations.
@@ -75,7 +76,12 @@ export function renderRichHtmlWithKatex(rawHtml) {
     html = html.replace(/__GATE_CODE_BLOCK_(\d+)__/g, (_, idx) => codePlaceholders[Number(idx)] ?? "");
   }
 
-  return html;
+  return DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true, mathMl: true, svg: true },
+    ADD_ATTR: ["target", "rel", "aria-hidden", "focusable", "role", "style", "class", "src", "alt", "width", "height", "viewBox", "preserveAspectRatio", "d", "fill", "stroke", "stroke-width", "xmlns"],
+    FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "input", "button", "link", "meta"],
+    FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "onfocus", "onanimationstart"],
+  });
 }
 
 export default function RichContent({ html, className = "", isCode = false }) {

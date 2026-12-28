@@ -21,6 +21,8 @@ import {
   FileText,
   Info,
   User,
+  CheckCircle2,
+  XCircle,
 } from "lucide-react";
 import { apiRequest, getStoredToken } from "../utils/api";
 import { useAuth } from "../context/AuthContext";
@@ -62,6 +64,7 @@ export default function ExamCbtPage() {
   const [instModalOpen, setInstModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [notice, setNotice] = useState("");
+  const [checking, setChecking] = useState(false);
   const [proctorCount, setProctorCount] = useState(0);
   const [maxStrikes, setMaxStrikes] = useState(3);
   const [proctorWarning, setProctorWarning] = useState(null);
@@ -238,15 +241,22 @@ export default function ExamCbtPage() {
     }
   }, [attemptId, flushOfflineQueue, navigate, writeOfflineQueue]);
 
-  // Live countdown synchronized to server deadline + periodic 25s server deadline verification
+  // Live timer: strict countdown + auto-submit for FULL_MOCK / PYQ_PAPER; elapsed timer (no auto-submit) for Practice
   useEffect(() => {
     if (!attempt || attempt.status !== "IN_PROGRESS") return;
+    const isPractice = Boolean(attempt.isPracticeMode) || (attempt.mode !== "FULL_MOCK" && attempt.mode !== "PYQ_PAPER");
+    const startedMs = attempt.startedAt ? new Date(attempt.startedAt).getTime() : Date.now();
+
     const tick = setInterval(() => {
       const serverNowEst = Date.now() + skewMsRef.current;
-      const sec = Math.max(0, Math.floor((deadlineMsRef.current - serverNowEst) / 1000));
-      setRemaining(sec);
-      if (sec <= 0 && !autoSubmitTriggeredRef.current) {
-        handleSubmitExam();
+      if (isPractice) {
+        setRemaining(Math.max(0, Math.floor((serverNowEst - startedMs) / 1000)));
+      } else {
+        const sec = Math.max(0, Math.floor((deadlineMsRef.current - serverNowEst) / 1000));
+        setRemaining(sec);
+        if (sec <= 0 && !autoSubmitTriggeredRef.current) {
+          handleSubmitExam();
+        }
       }
     }, 1000);
 
@@ -343,7 +353,8 @@ export default function ExamCbtPage() {
   );
 
   useEffect(() => {
-    if (!attempt || attempt.status !== "IN_PROGRESS") return;
+    const isPractice = Boolean(attempt?.isPracticeMode) || (attempt?.mode && attempt.mode !== "FULL_MOCK" && attempt.mode !== "PYQ_PAPER");
+    if (!attempt || attempt.status !== "IN_PROGRESS" || isPractice) return;
 
     const onVisibilityChange = () => {
       if (document.hidden) {
@@ -430,7 +441,7 @@ export default function ExamCbtPage() {
 
   // Debounced background autosave whenever user edits an option or NAT answer (survives refresh / crash)
   useEffect(() => {
-    if (!attempt || attempt.status !== "IN_PROGRESS" || !currentItem || !draftHydratedRef.current) return;
+    if (!attempt || attempt.status !== "IN_PROGRESS" || !currentItem || !draftHydratedRef.current || currentItem.checked) return;
     const sameOpt = selOpt === (currentItem.selectedOption || "");
     const sameOpts =
       JSON.stringify([...selOpts].sort()) === JSON.stringify([...(currentItem.selectedOptions || [])].sort());
@@ -493,7 +504,7 @@ export default function ExamCbtPage() {
 
   // Flush unsaved draft via keepalive fetch if browser tab is closed or refreshed mid-question
   useEffect(() => {
-    if (!attempt || attempt.status !== "IN_PROGRESS" || !currentItem) return;
+    if (!attempt || attempt.status !== "IN_PROGRESS" || !currentItem || currentItem.checked) return;
     const onPageExit = () => {
       if (autoSubmitTriggeredRef.current) return;
       const keepMarked =
@@ -539,6 +550,17 @@ export default function ExamCbtPage() {
 
   const persistCurrentAndMove = async ({ nextIndex = idx, forceStatus = null, overrideDraft = null }) => {
     if (!currentItem || saving) return;
+    if (currentItem.checked) {
+      const updatedItems = items.map((it, i) =>
+        i === nextIndex && it.status === "NOT_VISITED" ? { ...it, status: "NOT_ANSWERED" } : it
+      );
+      setItems(updatedItems);
+      if (nextIndex !== idx) {
+        setIdx(nextIndex);
+        syncLocalDraftFromItem(updatedItems[nextIndex]);
+      }
+      return;
+    }
     const opt = overrideDraft ? overrideDraft.selectedOption : selOpt;
     const optsArr = overrideDraft ? overrideDraft.selectedOptions : selOpts;
     const nat = overrideDraft ? overrideDraft.natAnswer : natVal;
@@ -617,6 +639,7 @@ export default function ExamCbtPage() {
   };
 
   const handleClear = () => {
+    if (currentItem?.checked) return;
     setSelOpt("");
     setSelOpts([]);
     setNatVal("");
@@ -625,6 +648,60 @@ export default function ExamCbtPage() {
       forceStatus: "NOT_ANSWERED",
       overrideDraft: { selectedOption: "", selectedOptions: [], natAnswer: "" },
     });
+  };
+
+  const handleCheckQuestion = async () => {
+    if (!currentItem || checking || saving || currentItem.checked) return;
+    if (!hasDraftAnswer(currentItem, selOpt, selOpts, natVal)) {
+      setNotice("Please select or enter an answer before checking.");
+      return;
+    }
+    setNotice("");
+    setChecking(true);
+    const deltaSec = Math.max(0, Math.round((Date.now() - qStartTimeRef.current) / 1000));
+    qStartTimeRef.current = Date.now();
+    try {
+      const res = await apiRequest(`/tests/${attemptId}/check`, {
+        method: "POST",
+        body: {
+          order: currentItem.order,
+          status: "ANSWERED",
+          selectedOption: selOpt,
+          selectedOptions: selOpts,
+          natAnswer: natVal,
+          timeSpentDelta: deltaSec,
+          currentQuestionIndex: idx,
+        },
+      });
+      setItems((prev) =>
+        prev.map((it, i) =>
+          i === idx
+            ? {
+                ...it,
+                status: "ANSWERED",
+                selectedOption: res.selectedOption ?? selOpt,
+                selectedOptions: res.selectedOptions ?? selOpts,
+                natAnswer: res.natAnswer ?? natVal,
+                timeSpentSeconds: (it.timeSpentSeconds || 0) + deltaSec,
+                checked: true,
+                review: res.result,
+                question: it.question
+                  ? {
+                      ...it.question,
+                      answerKey: res.result?.answerKey,
+                      explanationHtml: res.result?.explanationHtml,
+                    }
+                  : it.question,
+              }
+            : it
+        )
+      );
+      setSyncState("synced");
+    } catch (err) {
+      setNotice(err.message || "Could not verify answer");
+    } finally {
+      setChecking(false);
+    }
   };
 
   const handleJump = (targetIdx) => {
@@ -681,15 +758,22 @@ export default function ExamCbtPage() {
   }
 
   const q = currentItem.question;
-  const isCriticalTime = remaining <= 300;
+  const isPractice = Boolean(attempt?.isPracticeMode) || (attempt?.mode !== "FULL_MOCK" && attempt?.mode !== "PYQ_PAPER");
+  const isLockedChecked = isPractice && Boolean(currentItem.checked);
+  const checkReview = currentItem.review;
+  const correctKeyTokens = String(q?.answerKey || "")
+    .split(/[;,]+|\s+OR\s+/i)
+    .map((x) => x.trim().toUpperCase())
+    .filter(Boolean);
+  const isCriticalTime = !isPractice && remaining <= 300;
 
   return (
-    <div className="h-screen flex flex-col bg-slate-100 dark:bg-slate-950 select-none">
+    <div className={`h-screen flex flex-col bg-slate-100 dark:bg-slate-950 ${isPractice ? "select-text" : "select-none"}`}>
       {/* Top GATE Header */}
       <header className="bg-blue-950 text-white px-2.5 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between gap-1.5 sm:gap-4 border-b border-blue-900 shrink-0 relative z-50">
         <div className="min-w-0 flex-1">
           <div className="hidden sm:block text-xs font-semibold text-blue-300 uppercase tracking-wider">
-            GATEPrep {attempt?.stream || "CS"} CBT · IIT Pattern
+            {isPractice ? `GATEPrep ${attempt?.stream || "CS"} Practice · Instant Check` : `GATEPrep ${attempt?.stream || "CS"} CBT · IIT Pattern`}
           </div>
           <div className="font-bold text-xs sm:text-base truncate">{attempt?.title}</div>
         </div>
@@ -707,19 +791,21 @@ export default function ExamCbtPage() {
           >
             {syncState === "offline" ? "Offline Queued" : syncState === "saving" ? "Saving..." : "Autosaved"}
           </div>
-          <div
-            className={`hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-bold border ${
-              proctorCount > 0
-                ? "bg-amber-900/60 border-amber-500 text-amber-200"
-                : "bg-emerald-950/70 border-emerald-700 text-emerald-300"
-            }`}
-            title="Tab-switch & focus proctoring active"
-          >
-            {proctorCount > 0 ? <ShieldAlert className="w-3.5 h-3.5 text-amber-400" /> : <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />}
-            <span>Proctored · {proctorCount}/{maxStrikes}</span>
-          </div>
+          {!isPractice && (
+            <div
+              className={`hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-bold border ${
+                proctorCount > 0
+                  ? "bg-amber-900/60 border-amber-500 text-amber-200"
+                  : "bg-emerald-950/70 border-emerald-700 text-emerald-300"
+              }`}
+              title="Tab-switch & focus proctoring active"
+            >
+              {proctorCount > 0 ? <ShieldAlert className="w-3.5 h-3.5 text-amber-400" /> : <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />}
+              <span>Proctored · {proctorCount}/{maxStrikes}</span>
+            </div>
+          )}
 
-          {!isFullscreen && (
+          {!isPractice && !isFullscreen && (
             <button
               type="button"
               onClick={enterFullscreen}
@@ -776,6 +862,7 @@ export default function ExamCbtPage() {
             className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg font-mono text-xs sm:text-sm font-bold flex items-center gap-1.5 sm:gap-2 ${
               isCriticalTime ? "bg-rose-600 animate-pulse" : "bg-slate-900 border border-blue-800"
             }`}
+            title={isPractice ? "Practice elapsed time (untimed)" : "Remaining server exam time"}
           >
             <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400" />
             <span data-testid="exam-timer">{formatSeconds(remaining)}</span>
@@ -787,8 +874,8 @@ export default function ExamCbtPage() {
             className="px-2.5 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-1 transition"
           >
             <Send className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Submit Test</span>
-            <span className="sm:hidden">Submit</span>
+            <span className="hidden sm:inline">{isPractice ? "Finish Practice" : "Submit Test"}</span>
+            <span className="sm:hidden">{isPractice ? "Finish" : "Submit"}</span>
           </button>
 
           <button
@@ -906,12 +993,20 @@ export default function ExamCbtPage() {
                   {["A", "B", "C", "D"].map((k) => {
                     const opt = q.options?.[k];
                     const active = selOpt === k;
+                    const isRightOpt = isLockedChecked && correctKeyTokens.includes(k);
+                    const isWrongPicked = isLockedChecked && active && !isRightOpt;
                     return (
                       <label
                         key={k}
-                        onClick={() => setSelOpt(k)}
-                        className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition ${
-                          active
+                        onClick={() => !isLockedChecked && setSelOpt(k)}
+                        className={`flex items-start gap-3 p-3.5 rounded-xl border transition ${
+                          isLockedChecked ? "cursor-default" : "cursor-pointer"
+                        } ${
+                          isRightOpt
+                            ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50 ring-1 ring-emerald-500"
+                            : isWrongPicked
+                            ? "border-rose-500 bg-rose-50 dark:bg-rose-950/50 ring-1 ring-rose-500"
+                            : active
                             ? "border-blue-700 bg-blue-50/70 dark:bg-blue-950/50 ring-1 ring-blue-700"
                             : "border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50"
                         }`}
@@ -920,7 +1015,8 @@ export default function ExamCbtPage() {
                           type="radio"
                           name={`q_${currentItem.order}`}
                           checked={active}
-                          onChange={() => setSelOpt(k)}
+                          disabled={isLockedChecked}
+                          onChange={() => !isLockedChecked && setSelOpt(k)}
                           className="mt-1 accent-blue-800"
                         />
                         <span className="font-bold text-sm text-slate-700 dark:text-slate-300 mr-1">({k})</span>
@@ -944,7 +1040,10 @@ export default function ExamCbtPage() {
                   {["A", "B", "C", "D"].map((k) => {
                     const opt = q.options?.[k];
                     const checked = selOpts.includes(k);
+                    const isRightOpt = isLockedChecked && correctKeyTokens.includes(k);
+                    const isWrongPicked = isLockedChecked && checked && !isRightOpt;
                     const toggleMsq = () => {
+                      if (isLockedChecked) return;
                       setSelOpts((prev) =>
                         prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k].sort()
                       );
@@ -952,8 +1051,14 @@ export default function ExamCbtPage() {
                     return (
                       <label
                         key={k}
-                        className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition ${
-                          checked
+                        className={`flex items-start gap-3 p-3.5 rounded-xl border transition ${
+                          isLockedChecked ? "cursor-default" : "cursor-pointer"
+                        } ${
+                          isRightOpt
+                            ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50 ring-1 ring-emerald-500"
+                            : isWrongPicked
+                            ? "border-rose-500 bg-rose-50 dark:bg-rose-950/50 ring-1 ring-rose-500"
+                            : checked
                             ? "border-purple-700 bg-purple-50/70 dark:bg-purple-950/40 ring-1 ring-purple-700"
                             : "border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50"
                         }`}
@@ -961,6 +1066,7 @@ export default function ExamCbtPage() {
                         <input
                           type="checkbox"
                           checked={checked}
+                          disabled={isLockedChecked}
                           onChange={toggleMsq}
                           className="mt-1 accent-purple-700"
                         />
@@ -985,66 +1091,116 @@ export default function ExamCbtPage() {
                   <input
                     type="text"
                     value={natVal}
+                    disabled={isLockedChecked}
                     onChange={(e) => {
-                      if (/^[-+]?\d*\.?\d*$/.test(e.target.value)) setNatVal(e.target.value);
+                      if (!isLockedChecked && /^[-+]?\d*\.?\d*$/.test(e.target.value)) setNatVal(e.target.value);
                     }}
                     placeholder="Enter number (e.g. 42 or -1.25)"
-                    className="w-full px-4 py-2.5 rounded-lg border-2 border-blue-700 bg-slate-50 dark:bg-slate-950 font-mono text-base font-bold outline-none"
+                    className="w-full px-4 py-2.5 rounded-lg border-2 border-blue-700 bg-slate-50 dark:bg-slate-950 font-mono text-base font-bold outline-none disabled:opacity-75"
                   />
                   {/* Virtual GATE Numeric Keypad */}
-                  <div className="grid grid-cols-3 gap-1.5 p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                    {["7", "8", "9", "4", "5", "6", "1", "2", "3", "0", ".", "-"].map((key) => (
+                  {!isLockedChecked && (
+                    <div className="grid grid-cols-3 gap-1.5 p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                      {["7", "8", "9", "4", "5", "6", "1", "2", "3", "0", ".", "-"].map((key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => {
+                            if (key === "-") {
+                              setNatVal((v) => (v.startsWith("-") ? v.slice(1) : "-" + v));
+                            } else if (key === "." && natVal.includes(".")) {
+                              return;
+                            } else {
+                              setNatVal((v) => v + key);
+                            }
+                          }}
+                          className="py-2 rounded bg-white dark:bg-slate-900 hover:bg-blue-50 dark:hover:bg-slate-700 font-mono text-sm font-bold border border-slate-200 dark:border-slate-700"
+                        >
+                          {key}
+                        </button>
+                      ))}
                       <button
-                        key={key}
                         type="button"
-                        onClick={() => {
-                          if (key === "-") {
-                            setNatVal((v) => (v.startsWith("-") ? v.slice(1) : "-" + v));
-                          } else if (key === "." && natVal.includes(".")) {
-                            return;
-                          } else {
-                            setNatVal((v) => v + key);
-                          }
-                        }}
-                        className="py-2 rounded bg-white dark:bg-slate-900 hover:bg-blue-50 dark:hover:bg-slate-700 font-mono text-sm font-bold border border-slate-200 dark:border-slate-700"
+                        onClick={() => setNatVal((v) => v.slice(0, -1))}
+                        className="col-span-2 py-2 rounded bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 text-xs font-bold"
                       >
-                        {key}
+                        Backspace
                       </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => setNatVal((v) => v.slice(0, -1))}
-                      className="col-span-2 py-2 rounded bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 text-xs font-bold"
-                    >
-                      Backspace
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setNatVal("")}
-                      className="py-2 rounded bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 text-xs font-bold"
-                    >
-                      Clear
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => setNatVal("")}
+                        className="py-2 rounded bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 text-xs font-bold"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
+
+            {/* Instant Answer & Step-by-Step Explanation Card in Practice Mode */}
+            {isLockedChecked && checkReview && (
+              <div
+                className={`mt-4 p-4 sm:p-5 rounded-xl border-2 space-y-3 ${
+                  checkReview.isCorrect
+                    ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-700"
+                    : "bg-rose-50/70 dark:bg-rose-950/30 border-rose-400 dark:border-rose-700"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 font-bold text-sm">
+                    {checkReview.isCorrect ? (
+                      <>
+                        <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                        <span className="text-emerald-800 dark:text-emerald-300">
+                          Correct! (+{checkReview.marksAwarded} Mark{checkReview.marksAwarded === 1 ? "" : "s"})
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <XCircle className="w-5 h-5 text-rose-600" />
+                        <span className="text-rose-800 dark:text-rose-300">
+                          Incorrect ({checkReview.marksAwarded >= 0 ? `+${checkReview.marksAwarded}` : checkReview.marksAwarded} Marks)
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <span>
+                      Your Answer: <strong>{checkReview.userAnswerDisplay || "—"}</strong>
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded bg-emerald-700 text-white font-bold">
+                      Correct Answer: {q?.answerKey || checkReview.correctAnswerDisplay}
+                    </span>
+                  </div>
+                </div>
+                {q?.explanationHtml && (
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-slate-200">
+                    <RichContent html={q.explanationHtml} />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Bottom Control Bar */}
           <div className="px-4 sm:px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex flex-wrap items-center gap-2">
+              {!isPractice && (
+                <button
+                  type="button"
+                  onClick={handleMarkAndNext}
+                  className="px-3.5 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
+                >
+                  <Flag className="w-3.5 h-3.5" /> Mark for Review &amp; Next
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleMarkAndNext}
-                className="px-3.5 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
-              >
-                <Flag className="w-3.5 h-3.5" /> Mark for Review &amp; Next
-              </button>
-              <button
-                type="button"
+                disabled={isLockedChecked}
                 onClick={handleClear}
-                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 transition"
+                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-40"
               >
                 <Eraser className="w-3.5 h-3.5" /> Clear Response
               </button>
@@ -1059,12 +1215,22 @@ export default function ExamCbtPage() {
               >
                 <ChevronLeft className="w-4 h-4" /> Previous
               </button>
+              {isPractice && !isLockedChecked && (
+                <button
+                  type="button"
+                  disabled={checking}
+                  onClick={handleCheckQuestion}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" /> {checking ? "Checking..." : "Check Answer"}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSaveAndNext}
                 className="px-5 py-2 rounded-lg bg-blue-800 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
               >
-                <Save className="w-3.5 h-3.5" /> Save &amp; Next <ChevronRight className="w-4 h-4" />
+                <Save className="w-3.5 h-3.5" /> {isLockedChecked ? "Next" : "Save & Next"} <ChevronRight className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -1156,7 +1322,7 @@ export default function ExamCbtPage() {
               onClick={() => setSubmitModal(true)}
               className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
             >
-              Finish &amp; Submit Exam
+              {isPractice ? "Finish & Record Practice" : "Finish & Submit Exam"}
             </button>
           </div>
         </aside>
@@ -1197,8 +1363,8 @@ export default function ExamCbtPage() {
         </div>
       )}
 
-      {/* Proctored Fullscreen Entry Gate */}
-      {!proctorGateAccepted && !isFullscreen && (
+      {/* Proctored Fullscreen Entry Gate (only for strict FULL_MOCK & PYQ_PAPER exams) */}
+      {!isPractice && !proctorGateAccepted && !isFullscreen && (
         <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
             <div className="flex items-center gap-2.5 text-blue-900 dark:text-blue-300">
@@ -1232,7 +1398,7 @@ export default function ExamCbtPage() {
       )}
 
       {/* Proctoring Violation Warning Overlay */}
-      {proctorWarning && (
+      {!isPractice && proctorWarning && (
         <div className="fixed inset-0 z-50 bg-rose-950/85 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-6 border-2 border-rose-500 shadow-2xl space-y-4">
             <div className="flex items-center gap-2.5 text-rose-700 dark:text-rose-400">
@@ -1316,11 +1482,22 @@ export default function ExamCbtPage() {
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-5 space-y-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-              <p><strong>1. Clock &amp; Auto-Submission:</strong> The countdown timer is controlled strictly by the server. When time expires, the examination submits and grades automatically.</p>
-              <p><strong>2. Marking Scheme:</strong> 1-Mark MCQ carries <strong>-1/3</strong> negative mark; 2-Mark MCQ carries <strong>-2/3</strong> negative mark. MSQs (exact full-set match only, no partial credit) and NATs carry <strong>zero negative marking</strong>.</p>
-              <p><strong>3. Question Palette Evaluation:</strong> Answers saved under both <strong>Answered</strong> (Green) and <strong>Answered &amp; Marked for Review</strong> (Purple with green border) are evaluated in your final score.</p>
-              <p><strong>4. Virtual Scientific Calculator:</strong> Toggle <strong>DEG/RAD</strong> accurately before trigonometric calculations. Memory keys (MC/MR/MS/M+/M-) and inverse/logarithmic functions are supported.</p>
-              <p><strong>5. Proctoring Rules:</strong> Switching browser tabs, shifting focus outside the exam window, or exiting fullscreen logs a server violation strike. <strong>{maxStrikes} strikes</strong> trigger immediate auto-submission.</p>
+              {isPractice ? (
+                <>
+                  <p><strong>1. Untimed Practice Mode:</strong> Take your time—practice sessions do not auto-submit or lock your browser window.</p>
+                  <p><strong>2. Instant Answer Check:</strong> Click <strong>Check Answer</strong> on any question to immediately see whether you are right or wrong, the official key, and the full explanation.</p>
+                  <p><strong>3. Marking Scheme:</strong> 1-Mark MCQ carries <strong>-1/3</strong> negative mark; 2-Mark MCQ carries <strong>-2/3</strong> negative mark. MSQs and NATs carry <strong>zero negative marking</strong>.</p>
+                  <p><strong>4. Recording Progress:</strong> Click <strong>Finish Practice</strong> when done to log scores in Performance Analytics and save wrong answers into your Mistake Notebook.</p>
+                </>
+              ) : (
+                <>
+                  <p><strong>1. Clock &amp; Auto-Submission:</strong> The countdown timer is controlled strictly by the server. When time expires, the examination submits and grades automatically.</p>
+                  <p><strong>2. Marking Scheme:</strong> 1-Mark MCQ carries <strong>-1/3</strong> negative mark; 2-Mark MCQ carries <strong>-2/3</strong> negative mark. MSQs (exact full-set match only, no partial credit) and NATs carry <strong>zero negative marking</strong>.</p>
+                  <p><strong>3. Question Palette Evaluation:</strong> Answers saved under both <strong>Answered</strong> (Green) and <strong>Answered &amp; Marked for Review</strong> (Purple with green border) are evaluated in your final score.</p>
+                  <p><strong>4. Virtual Scientific Calculator:</strong> Toggle <strong>DEG/RAD</strong> accurately before trigonometric calculations. Memory keys (MC/MR/MS/M+/M-) and inverse/logarithmic functions are supported.</p>
+                  <p><strong>5. Proctoring Rules:</strong> Switching browser tabs, shifting focus outside the exam window, or exiting fullscreen logs a server violation strike. <strong>{maxStrikes} strikes</strong> trigger immediate auto-submission.</p>
+                </>
+              )}
             </div>
           </div>
         </div>

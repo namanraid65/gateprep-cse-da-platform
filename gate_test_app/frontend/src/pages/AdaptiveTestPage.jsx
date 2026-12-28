@@ -153,6 +153,15 @@ export default function AdaptiveTestPage() {
 
   const lrM = modelInfo?.metrics?.models?.logistic_regression;
   const rfM = modelInfo?.metrics?.models?.random_forest;
+  const datasetInfo = modelInfo?.metrics?.dataset;
+  const realAttemptSamples = Number(datasetInfo?.real_attempt_samples || 0);
+  const syntheticSamples = Number(datasetInfo?.synthetic_samples || 0);
+  const isSyntheticOnly = !datasetInfo || realAttemptSamples === 0;
+  const estimateNote = !modelInfo?.online
+    ? "Heuristic estimate only (Python ML service is offline)."
+    : isSyntheticOnly
+    ? `Estimate only — trained on ${syntheticSamples ? syntheticSamples.toLocaleString() : "5,000"} synthetic samples (${realAttemptSamples} real student attempts).`
+    : `Trained on ${realAttemptSamples.toLocaleString()} real + ${syntheticSamples.toLocaleString()} synthetic samples.`;
   const modelCompChart =
     lrM && rfM
       ? [
@@ -179,13 +188,16 @@ export default function AdaptiveTestPage() {
             <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/10 text-[11px] font-semibold">
               <Cpu className="w-3.5 h-3.5 text-emerald-300" />
               {modelInfo?.online
-                ? "FastAPI ML Engine Online · Logistic Regression + Random Forest"
-                : "Graceful Fallback Mode Active (Start Python FastAPI on :8000 for live Scikit-Learn inference)"}
+                ? isSyntheticOnly
+                  ? "FastAPI ML Engine Online · Synthetic-Data Estimate (LR + RF)"
+                  : "FastAPI ML Engine Online · Logistic Regression + Random Forest"
+                : "Fallback Mode Active · Heuristic Estimate Only (FastAPI ML Service Offline)"}
             </div>
             <h2 className="text-xl font-bold">Personalized Adaptive GATE Test Generator</h2>
             <p className="text-xs text-blue-100 leading-relaxed">
-              Predicts your question-level success probability from historical accuracy, topic mastery, response time,
+              Estimates your question-level success probability from historical accuracy, topic mastery, response time,
               question difficulty, attempt counts, and recent learning momentum—prioritizing weak topics in your optimal challenge zone.
+              {" "}<span className="text-amber-200 font-semibold">{estimateNote}</span>
             </p>
           </div>
           <button
@@ -327,10 +339,10 @@ export default function AdaptiveTestPage() {
           {/* Interactive Single Question ML Predictor */}
           <form onSubmit={handlePredict} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
             <h3 className="font-bold text-sm flex items-center gap-2">
-              <Target className="w-4 h-4 text-indigo-600" /> ML Success Predictor
+              <Target className="w-4 h-4 text-indigo-600" /> ML Success Estimator
             </h3>
             <p className="text-[11px] text-slate-500">
-              Test the trained Logistic Regression &amp; Random Forest models against your profile.
+              Rough estimate from the Logistic Regression &amp; Random Forest models ({isSyntheticOnly ? "synthetic training data" : "hybrid training data"}).
             </p>
             <div className="space-y-2.5 text-xs">
               <select
@@ -397,25 +409,28 @@ export default function AdaptiveTestPage() {
                 disabled={predicting}
                 className="w-full py-2 rounded-lg bg-indigo-700 hover:bg-indigo-600 text-white font-semibold"
               >
-                {predicting ? "Predicting..." : "Predict Success Probability"}
+                {predicting ? "Estimating..." : "Estimate Success Probability"}
               </button>
             </div>
 
             {predResult && (
               <div className="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs space-y-1">
                 <div className="flex items-center justify-between font-bold">
-                  <span>Predicted P(Correct):</span>
+                  <span>Estimated P(Correct):</span>
                   <span className="text-indigo-700 dark:text-indigo-300 text-sm">
-                    {Math.round(predResult.predicted_success_prob * 100)}%
+                    ~{Math.round(predResult.predicted_success_prob * 100)}%
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-600 dark:text-slate-300">
                   Band: <strong>{predResult.readiness_band}</strong>
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  RF: {Math.round((predResult.rf_probability ?? predResult.predicted_success_prob) * 100)}% · LR:{" "}
-                  {Math.round((predResult.lr_probability ?? predResult.predicted_success_prob) * 100)}%
+                  RF: ~{Math.round((predResult.rf_probability ?? predResult.predicted_success_prob) * 100)}% · LR:{" "}
+                  ~{Math.round((predResult.lr_probability ?? predResult.predicted_success_prob) * 100)}%
                 </div>
+                <p className="text-[10px] text-amber-700 dark:text-amber-300 pt-1">
+                  {estimateNote} Not a guaranteed real GATE score.
+                </p>
               </div>
             )}
           </form>
@@ -429,7 +444,7 @@ export default function AdaptiveTestPage() {
                 <Sparkles className="w-4 h-4 text-amber-500" /> ML-Prioritized Question Queue Preview
               </h3>
               <p className="text-xs text-slate-500">
-                Sample verified GATE CSE questions ranked by topic weakness &amp; predicted challenge fit.
+                Sample verified GATE CSE questions ranked by topic weakness &amp; estimated challenge fit ({isSyntheticOnly ? "synthetic calibration" : "model estimate"}).
               </p>
             </div>
             {previewData?.profile && (
@@ -450,7 +465,7 @@ export default function AdaptiveTestPage() {
                     <th className="py-2 pr-3">UID</th>
                     <th className="py-2 px-3">Subject / Topic</th>
                     <th className="py-2 px-3">Type · Diff</th>
-                    <th className="py-2 px-3">Predicted P(Correct)</th>
+                    <th className="py-2 px-3">Estimated P(Correct)</th>
                     <th className="py-2 px-3">Readiness Band</th>
                     <th className="py-2 pl-3">Selection Reason</th>
                   </tr>
@@ -470,7 +485,7 @@ export default function AdaptiveTestPage() {
                         {it.qtype} ({it.marks}M) · {it.difficulty}
                       </td>
                       <td className="py-2.5 px-3 font-bold text-indigo-700 dark:text-indigo-300">
-                        {Math.round(it.predicted_success_prob * 100)}%
+                        ~{Math.round(it.predicted_success_prob * 100)}%
                       </td>
                       <td className="py-2.5 px-3">
                         <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold">
@@ -490,9 +505,10 @@ export default function AdaptiveTestPage() {
         {modelCompChart.length > 0 && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-              <h3 className="font-bold text-sm flex items-center gap-2 mb-3">
-                <Activity className="w-4 h-4 text-emerald-600" /> Model Evaluation: Logistic Regression vs Random Forest (%)
+              <h3 className="font-bold text-sm flex items-center gap-2 mb-1">
+                <Activity className="w-4 h-4 text-emerald-600" /> Model Evaluation{isSyntheticOnly ? " (Synthetic Data)" : ""}: Logistic Regression vs Random Forest (%)
               </h3>
+              <p className="text-[11px] text-slate-500 mb-3">{estimateNote}</p>
               <div className="h-60 min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={modelCompChart} margin={{ top: 5, right: 12, left: 0, bottom: 5 }}>
@@ -509,9 +525,10 @@ export default function AdaptiveTestPage() {
             </div>
 
             <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-              <h3 className="font-bold text-sm flex items-center gap-2 mb-3">
-                <CheckCircle2 className="w-4 h-4 text-blue-700" /> Random Forest Feature Importance (%)
+              <h3 className="font-bold text-sm flex items-center gap-2 mb-1">
+                <CheckCircle2 className="w-4 h-4 text-blue-700" /> Random Forest Feature Importance{isSyntheticOnly ? " (Synthetic)" : ""} (%)
               </h3>
+              <p className="text-[11px] text-slate-500 mb-3">Weights reflect the current training dataset, not real GATE exam outcomes.</p>
               <div className="h-60 min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={featureImpData} layout="vertical" margin={{ top: 5, right: 20, left: 35, bottom: 5 }}>

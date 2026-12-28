@@ -16,6 +16,7 @@ import {
   semanticQuestionSearch,
 } from "../services/mlClientService.js";
 import { buildDailyStudyOverview, rescheduleMissedTasks } from "../services/studyPlanService.js";
+import { getActiveHiddenQuestionSets, redactRagItem } from "../services/activeAttemptGuard.js";
 
 const router = express.Router();
 
@@ -157,17 +158,20 @@ router.get("/recommendations", requireAuth, async (req, res, next) => {
         ? weakest.map((w) => `${w.subject} ${w.topic}`).join(" ")
         : "Algorithms Dynamic Programming Graph Shortest Path Normalization Deadlock";
 
-    const { results, embeddingBackend, fallback } = await semanticQuestionSearch({
-      query,
-      topK: 8,
-      stream,
-    });
+    const [{ results, embeddingBackend, fallback }, { uidSet }] = await Promise.all([
+      semanticQuestionSearch({
+        query,
+        topK: 8,
+        stream,
+      }),
+      getActiveHiddenQuestionSets(req.user._id),
+    ]);
 
     res.json({
       weakTopics: weakest,
       embeddingBackend,
       fallback,
-      recommendations: results,
+      recommendations: results.map((r) => redactRagItem(r, uidSet)),
     });
   } catch (err) {
     next(err);
@@ -184,20 +188,24 @@ router.post("/recommendations/search", requireAuth, async (req, res, next) => {
     if (!query || typeof query !== "string" || query.trim().length < 2) {
       return res.status(400).json({ error: "Search query must be at least 2 characters" });
     }
-    const { results, embeddingBackend, fallback } = await semanticQuestionSearch({
-      query: query.trim(),
-      subject: subject || null,
-      stream,
-      topK: Math.min(20, Math.max(1, Number(topK) || 8)),
-    });
+    const [{ results, embeddingBackend, fallback }, { uidSet }] = await Promise.all([
+      semanticQuestionSearch({
+        query: query.trim(),
+        subject: subject || null,
+        stream,
+        topK: Math.min(20, Math.max(1, Number(topK) || 8)),
+      }),
+      getActiveHiddenQuestionSets(req.user._id),
+    ]);
+    const safeResults = results.map((r) => redactRagItem(r, uidSet));
 
     await Recommendation.create({
       userId: req.user._id,
       queryText: query.trim(),
       source: "semantic_search",
       embeddingBackend,
-      targetTopics: [...new Set(results.map((r) => r.topic).filter(Boolean))],
-      items: results.map((r) => ({
+      targetTopics: [...new Set(safeResults.map((r) => r.topic).filter(Boolean))],
+      items: safeResults.map((r) => ({
         uid: r.uid,
         subject: r.subject || "",
         topic: r.topic || "",
@@ -210,7 +218,7 @@ router.post("/recommendations/search", requireAuth, async (req, res, next) => {
       })),
     });
 
-    res.json({ query: query.trim(), embeddingBackend, fallback, results });
+    res.json({ query: query.trim(), embeddingBackend, fallback, results: safeResults });
   } catch (err) {
     next(err);
   }
@@ -249,6 +257,10 @@ router.post("/tutor/ask", requireAuth, async (req, res, next) => {
     }
     const { question, subject, topic, topK, mode, questionUid, userWrongAnswer } = parsed.data;
     const stream = "CS";
+    const { uidSet } = await getActiveHiddenQuestionSets(req.user._id);
+    if (questionUid && uidSet.has(questionUid)) {
+      return res.status(403).json({ error: "AI Tutor solution is unavailable while this question is part of an active test." });
+    }
     const result = await askAiTutor({
       userId: req.user._id,
       question,
@@ -259,7 +271,22 @@ router.post("/tutor/ask", requireAuth, async (req, res, next) => {
       stream,
       questionUid,
       userWrongAnswer,
+      excludeUids: [...uidSet],
     });
+
+    const safeContext = (result.retrieved_context || []).map((r) => redactRagItem(r, uidSet));
+    let safePracticeQ = result.practice_question || null;
+    if (safePracticeQ && uidSet.has(safePracticeQ.uid)) {
+      safePracticeQ = null;
+    }
+    let safeAnswer = result.answer;
+    const leakedUid = safeContext.find((r) => r.answerHidden)?.uid;
+    if (leakedUid) {
+      safeAnswer =
+        "### Active Test Guard\n\n" +
+        `This query closely matches question \`${leakedUid}\`, which is currently inside your active in-progress test. ` +
+        "Submit or finish your test first to view its answer and step-by-step explanation.";
+    }
 
     const interaction = await AiInteraction.create({
       userId: req.user._id,
@@ -268,16 +295,19 @@ router.post("/tutor/ask", requireAuth, async (req, res, next) => {
       subject: subject || "",
       topic: topic || "",
       prompt: question,
-      response: result.answer,
+      response: safeAnswer,
       provider: result.provider,
       model: result.model,
       embeddingBackend: result.embedding_backend || "sentence-transformers",
-      retrievedContext: result.retrieved_context || [],
+      retrievedContext: safeContext,
     });
 
     res.json({
       interactionId: interaction._id,
       ...result,
+      answer: safeAnswer,
+      practice_question: safePracticeQ,
+      retrieved_context: safeContext,
     });
   } catch (err) {
     next(err);
@@ -336,17 +366,26 @@ router.patch("/tutor/:interactionId/rate", requireAuth, async (req, res, next) =
 
 router.get("/tutor/history", requireAuth, async (req, res, next) => {
   try {
-    const rawHistory = await AiInteraction.find({ userId: req.user._id })
-      .sort({ createdAt: -1 })
-      .limit(50)
-      .lean();
+    const [rawHistory, { uidSet }] = await Promise.all([
+      AiInteraction.find({ userId: req.user._id })
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .lean(),
+      getActiveHiddenQuestionSets(req.user._id),
+    ]);
     const seen = new Set();
     const history = [];
     for (const h of rawHistory) {
       const key = `${(h.prompt || "").trim().toLowerCase()}::${(h.subject || "").toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      history.push(h);
+      const safeCtx = (h.retrievedContext || []).map((r) => redactRagItem(r, uidSet));
+      const hasHidden = safeCtx.some((r) => r.answerHidden);
+      history.push({
+        ...h,
+        response: hasHidden ? "Answer details hidden while a matched question is in your active test." : h.response,
+        retrievedContext: safeCtx,
+      });
       if (history.length >= 20) break;
     }
     res.json({ history });

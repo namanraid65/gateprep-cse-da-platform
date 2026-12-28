@@ -12,6 +12,7 @@ import {
   syncUserMistakes,
   updateMistakeEntry,
 } from "../services/mistakeService.js";
+import { getActiveHiddenQuestionSets, redactQuestionDoc } from "../services/activeAttemptGuard.js";
 
 const router = express.Router();
 
@@ -22,11 +23,18 @@ router.get("/", requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: "Only GATE CSE ('CS') stream is supported" });
     }
     const stream = "CS";
-    const data = await getMistakeNotebookData(req.user._id, {
-      ...req.query,
-      stream,
+    const [data, { idSet }] = await Promise.all([
+      getMistakeNotebookData(req.user._id, {
+        ...req.query,
+        stream,
+      }),
+      getActiveHiddenQuestionSets(req.user._id),
+    ]);
+    res.json({
+      ...data,
+      mistakes: (data.mistakes || []).map((m) => redactQuestionDoc(m, idSet)),
+      unattempted: (data.unattempted || []).map((u) => redactQuestionDoc(u, idSet)),
     });
-    res.json(data);
   } catch (err) {
     next(err);
   }

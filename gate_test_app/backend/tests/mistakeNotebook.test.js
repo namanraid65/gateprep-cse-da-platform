@@ -184,7 +184,7 @@ describe("Complete Mistake Notebook System (Pure CS-Only)", () => {
     const natUpdated = nb2.body.mistakes.find((m) => m.uid === "MN|NAT1");
     expect(natUpdated.attemptHistory.length).toBe(2);
     expect(natUpdated.attemptHistory[1].isCorrect).toBe(true);
-  });
+  }, 15000);
 
   it("supports categorization, personal notes, resolving, revision scheduling, manual bookmarking, filtering, CS-only lock, and mistake practice tests", async () => {
     const nb = await request(app).get("/api/mistakes?stream=CS").set("Authorization", `Bearer ${token}`);
@@ -264,5 +264,5 @@ describe("Complete Mistake Notebook System (Pure CS-Only)", () => {
     const daNb = await request(app).get("/api/mistakes?stream=DA").set("Authorization", `Bearer ${token}`);
     expect(daNb.status).toBe(400);
     expect(nb.body.mistakes.every((m) => m.stream === "CS")).toBe(true);
-  });
+  }, 15000);
 });

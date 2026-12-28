@@ -834,6 +834,7 @@ export async function askAiTutor({
   stream = "CS",
   questionUid = null,
   userWrongAnswer = null,
+  excludeUids = [],
 }) {
   const studentContext = userId ? await buildStudentTutorContext(userId, stream).catch(() => ({ stream })) : { stream };
 
@@ -853,6 +854,7 @@ export async function askAiTutor({
     const pFilter = {
       isValidated: true,
       streams: stream,
+      ...(excludeUids.length ? { uid: { $nin: excludeUids } } : {}),
       ...(inSyllabusClauses.length ? { $and: inSyllabusClauses } : {}),
     };
     if (subject) pFilter.subject = subject;

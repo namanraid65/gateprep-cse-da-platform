@@ -3,6 +3,10 @@ import { TestAttempt } from "../models/TestAttempt.js";
 import { gradeItem } from "./gradingService.js";
 import { recordAttemptMistakes } from "./mistakeService.js";
 
+export function isStrictExamMode(mode) {
+  return mode === "FULL_MOCK" || mode === "PYQ_PAPER";
+}
+
 /**
  * Compute and persist final graded score on a TestAttempt.
  * Guarantees idempotency so duplicate submissions never double-grade or mutate answers.
@@ -250,11 +254,12 @@ export async function finalizeAttempt(attempt, submissionStatus = "SUBMITTED", n
 }
 
 /**
- * Authoritative server-side deadline guard.
- * Automatically finalizes the exam if deadlineAt <= now.
+ * Authoritative server-side deadline guard for strict exams (FULL_MOCK & PYQ_PAPER).
+ * Practice sessions never auto-submit on timer expiration.
  */
 export async function checkAndEnforceDeadline(attempt, now = new Date()) {
-  if (attempt.status === "IN_PROGRESS" && now.getTime() >= attempt.deadlineAt.getTime()) {
+  const strict = isStrictExamMode(attempt.mode) && !attempt.isPracticeMode;
+  if (strict && attempt.status === "IN_PROGRESS" && now.getTime() >= attempt.deadlineAt.getTime()) {
     await finalizeAttempt(attempt, "AUTO_SUBMITTED", attempt.deadlineAt);
     return true; // expired and auto-submitted
   }
@@ -270,6 +275,8 @@ export function startExpirySweeper(intervalMs = 10000) {
       const now = new Date();
       const expired = await TestAttempt.find({
         status: "IN_PROGRESS",
+        mode: { $in: ["FULL_MOCK", "PYQ_PAPER"] },
+        isPracticeMode: { $ne: true },
         deadlineAt: { $lte: now },
       }).limit(25);
       for (const att of expired) {

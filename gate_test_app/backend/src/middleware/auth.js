@@ -1,7 +1,27 @@
 import jwt from "jsonwebtoken";
 import { User } from "../models/User.js";
 
-const getSecret = () => process.env.JWT_SECRET || "gateprep_dev_secret_change_in_production_2027";
+const DEV_JWT_FALLBACK = "gateprep_dev_secret_change_in_production_2027";
+
+export function assertJwtSecretForProduction() {
+  if (process.env.NODE_ENV === "production") {
+    const secret = (process.env.JWT_SECRET || "").trim();
+    if (!secret || secret === DEV_JWT_FALLBACK) {
+      throw new Error("JWT_SECRET environment variable must be set to a strong secret in production.");
+    }
+  }
+}
+
+const getSecret = () => {
+  const secret = (process.env.JWT_SECRET || "").trim();
+  if (process.env.NODE_ENV === "production") {
+    if (!secret || secret === DEV_JWT_FALLBACK) {
+      throw new Error("JWT_SECRET is missing or insecure in production.");
+    }
+    return secret;
+  }
+  return secret || DEV_JWT_FALLBACK;
+};
 
 export function signToken(user) {
   return jwt.sign(

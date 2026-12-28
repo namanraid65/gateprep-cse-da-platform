@@ -12,6 +12,7 @@ import {
   resetSyllabusConfig,
 } from "../services/syllabusService.js";
 import { parseNatRanges } from "../services/gradingService.js";
+import { getActiveHiddenQuestionSets, redactQuestionDoc } from "../services/activeAttemptGuard.js";
 
 const router = express.Router();
 
@@ -455,8 +456,12 @@ router.get("/meta/count", requireAuth, async (req, res, next) => {
 // Bookmarked questions list (must appear before /:id routes)
 router.get("/bookmarks/list", requireAuth, async (req, res, next) => {
   try {
-    const user = await User.findById(req.user._id).populate("bookmarks").lean();
-    res.json({ bookmarks: user?.bookmarks || [] });
+    const [user, { idSet }] = await Promise.all([
+      User.findById(req.user._id).populate("bookmarks").lean(),
+      getActiveHiddenQuestionSets(req.user._id),
+    ]);
+    const bookmarks = (user?.bookmarks || []).map((q) => redactQuestionDoc(q, idSet));
+    res.json({ bookmarks });
   } catch (err) {
     next(err);
   }
@@ -493,17 +498,18 @@ router.get("/", requireAuth, async (req, res, next) => {
       query.$or = [{ stemHtml: rx }, { topic: rx }, { subtopic: rx }, { uid: rx }];
     }
 
-    const [items, total] = await Promise.all([
+    const [items, total, { idSet }] = await Promise.all([
       Question.find(query)
         .sort({ isValidated: 1, year: -1, createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
       Question.countDocuments(query),
+      getActiveHiddenQuestionSets(req.user._id),
     ]);
 
     res.json({
-      items,
+      items: items.map((q) => redactQuestionDoc(q, idSet)),
       total,
       page,
       totalPages: Math.max(1, Math.ceil(total / limit)),
