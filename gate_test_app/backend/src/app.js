@@ -109,19 +109,30 @@ export function createApp(options = {}) {
   const allowedOrigins = new Set(isProd ? configuredOrigins : [...configuredOrigins, ...devOrigins]);
 
   app.use(
-    cors({
-      origin(origin, callback) {
-        // Allow same-origin / non-browser requests (no Origin header)
-        if (!origin) return callback(null, true);
-        const normalized = origin.trim().replace(/\/+$/, "");
-        if (allowedOrigins.has(normalized)) {
-          return callback(null, true);
+    cors((req, callback) => {
+      const origin = req.headers.origin;
+      // Allow non-browser / no-Origin requests
+      if (!origin) return callback(null, { origin: true, credentials: true });
+      const normalized = origin.trim().replace(/\/+$/, "");
+      // Allow explicit allowlist origins
+      if (allowedOrigins.has(normalized)) {
+        return callback(null, { origin: true, credentials: true });
+      }
+      // Allow exact same-origin requests (e.g. ES module <script crossorigin> and single-service Render deploys)
+      const reqHost = String(req.get("host") || "").trim().toLowerCase();
+      if (reqHost) {
+        try {
+          const parsedOrigin = new URL(normalized);
+          if (parsedOrigin.host.toLowerCase() === reqHost) {
+            return callback(null, { origin: true, credentials: true });
+          }
+        } catch {
+          // Malformed Origin header falls through to reject
         }
-        const err = new Error("Origin not allowed by CORS policy");
-        err.status = 403;
-        return callback(err, false);
-      },
-      credentials: true,
+      }
+      const err = new Error("Origin not allowed by CORS policy");
+      err.status = 403;
+      return callback(err, { origin: false });
     })
   );
   app.use(express.json({ limit: "2mb" }));

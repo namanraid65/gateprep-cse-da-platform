@@ -1,8 +1,10 @@
 import { describe, it, expect } from "vitest";
+import request from "supertest";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { validateEnv } from "../src/config/validateEnv.js";
+import { createApp } from "../src/app.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
@@ -69,6 +71,31 @@ describe("Deployment Environment Validation & Hygiene", () => {
     ]) {
       const text = fs.readFileSync(path.join(REPO_ROOT, rel), "utf-8");
       expect(text).not.toMatch(/mongodb\+srv:\/\/[^<\s"']+@/i);
+    }
+  });
+
+  it("allows exact same-origin CORS requests (e.g. module scripts on Render) while blocking foreign origins in production", async () => {
+    const prevEnv = process.env.NODE_ENV;
+    const prevOrigin = process.env.CLIENT_ORIGIN;
+    process.env.NODE_ENV = "production";
+    delete process.env.CLIENT_ORIGIN;
+    try {
+      const prodApp = createApp();
+      const sameRes = await request(prodApp)
+        .get("/api/health")
+        .set("Host", "gateprep-platform.onrender.com")
+        .set("Origin", "https://gateprep-platform.onrender.com");
+      expect(sameRes.status).not.toBe(403);
+
+      const evilRes = await request(prodApp)
+        .get("/api/health")
+        .set("Host", "gateprep-platform.onrender.com")
+        .set("Origin", "https://evil.example.com");
+      expect(evilRes.status).toBe(403);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+      if (prevOrigin === undefined) delete process.env.CLIENT_ORIGIN;
+      else process.env.CLIENT_ORIGIN = prevOrigin;
     }
   });
 });
